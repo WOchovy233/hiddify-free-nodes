@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 节点捕食者 Pro
 面向 Hiddify 的免费节点抓取、地区筛选、稳定性质检与订阅导出工具。
@@ -39,14 +39,15 @@ import dns.exception
 import dns.resolver
 from ruamel.yaml import YAML
 
-APP_NAME = "节点捕食者 Pro"
-APP_VERSION = "2.1"
+APP_NAME = "节点掠食者"
+APP_VERSION = "3.0"
 OUTPUT_TXT = "clean_nodes.txt"
 OUTPUT_YAML = "clean_nodes.yaml"
 OUTPUT_SINGBOX = "clean_nodes_singbox.json"
 OUTPUT_PLAIN = "clean_nodes_plain.txt"
 
-SOURCE_URLS = [
+# 内置订阅源：config.json 里没有 sources 时作为兜底。
+DEFAULT_SOURCE_URLS = [
     "https://ghproxy.net/https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml",
     "https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml",
     "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
@@ -58,6 +59,30 @@ SOURCE_URLS = [
     "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
     "https://sunmiao4458.github.io/free-proxy-airport/clash.yaml",
 ]
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    """一个订阅源。
+
+    region 为空表示按节点名称识别地区；非空表示整份订阅只含该地区
+    （例如新加坡专源），节点名称里没有地区信息时用这个值兜底。
+    """
+
+    url: str
+    region: str = ""
+
+
+# 在原 10 个源的基础上，追加新加坡专源和新加坡节点较多的公开源。
+DEFAULT_SOURCES: tuple["SourceSpec", ...] = tuple(SourceSpec(url) for url in DEFAULT_SOURCE_URLS) + (
+    SourceSpec("https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-SG.yaml", "SG"),
+    SourceSpec("https://leidahub.top/clash.yaml"),
+    SourceSpec("https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/nodev2ray.yaml"),
+    SourceSpec("https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/clashmeta.yaml"),
+)
+
+# 兼容只读引用的旧名称。
+SOURCE_URLS = [spec.url for spec in DEFAULT_SOURCES]
 
 SUPPORTED_TYPES = {
     "vmess", "vless", "trojan", "ss",
@@ -99,6 +124,7 @@ QUALITY_PRESETS = {
 REGION_DEFS = [
     {"code": "HK", "cn": "香港", "en": "Hong Kong", "aliases": ["香港", "hong kong", "hongkong", "hkg", "hk", "深港"]},
     {"code": "TW", "cn": "台湾", "en": "Taiwan", "aliases": ["台湾", "台灣", "taiwan", "taipei", "台北", "新北", "彰化", "hinet", "tpe", "tw"]},
+    {"code": "MO", "cn": "澳门", "en": "Macau", "aliases": ["澳门", "澳門", "macau", "macao", "mo"]},
     {"code": "JP", "cn": "日本", "en": "Japan", "aliases": ["日本", "japan", "tokyo", "osaka", "东京", "東京", "大阪", "埼玉", "nrt", "kix", "jp"]},
     {"code": "SG", "cn": "新加坡", "en": "Singapore", "aliases": ["新加坡", "狮城", "獅城", "singapore", "changi", "sin", "sg"]},
     {"code": "KR", "cn": "韩国", "en": "South Korea", "aliases": ["韩国", "韓國", "南韩", "korea", "seoul", "首尔", "首爾", "icn", "kr"]},
@@ -147,7 +173,6 @@ REGION_DEFS = [
     {"code": "PK", "cn": "巴基斯坦", "en": "Pakistan", "aliases": ["巴基斯坦", "pakistan", "karachi", "拉合尔", "pk"]},
     {"code": "BD", "cn": "孟加拉国", "en": "Bangladesh", "aliases": ["孟加拉", "孟加拉国", "bangladesh", "dhaka", "达卡", "bd"]},
     {"code": "KH", "cn": "柬埔寨", "en": "Cambodia", "aliases": ["柬埔寨", "cambodia", "phnom penh", "金边", "kh"]},
-    {"code": "MO", "cn": "澳门", "en": "Macau", "aliases": ["澳门", "澳門", "macau", "macao", "mo"]},
     {"code": "LK", "cn": "斯里兰卡", "en": "Sri Lanka", "aliases": ["斯里兰卡", "斯里蘭卡", "sri lanka", "colombo", "科伦坡", "lk"]},
 ]
 
@@ -169,6 +194,66 @@ def app_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
+
+
+MAX_SOURCES = 80
+
+
+def config_file_path() -> Path:
+    """config.json 的位置：程序/exe 同目录优先，其次当前工作目录。"""
+    candidates = [app_dir() / "config.json"]
+    try:
+        candidates.append(Path.cwd() / "config.json")
+    except OSError:
+        pass
+    for path in candidates:
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return candidates[0]
+
+
+def parse_source_specs(value: Any) -> tuple[SourceSpec, ...]:
+    """解析 config.json 的 sources 字段。
+
+    支持两种写法：
+      - "https://example.com/clash.yaml"
+      - {"url": "https://example.com/clash.yaml", "region": "SG"}
+    非法条目、重复地址会被跳过；region 不在地区表里则忽略。
+    """
+    if not isinstance(value, (list, tuple)):
+        return ()
+    specs: list[SourceSpec] = []
+    seen: set[str] = set()
+    for item in list(value)[:MAX_SOURCES]:
+        if isinstance(item, str):
+            url, region = item.strip(), ""
+        elif isinstance(item, dict):
+            url = str(item.get("url") or "").strip()
+            region = str(item.get("region") or "").strip().upper()
+        else:
+            continue
+        if not re.match(r"^https?://", url, re.I) or url in seen:
+            continue
+        if region and region not in REGION_BY_CODE:
+            region = ""
+        seen.add(url)
+        specs.append(SourceSpec(url, region))
+    return tuple(specs)
+
+
+def load_source_specs(path: Optional[Path] = None) -> tuple[SourceSpec, ...]:
+    """读取 config.json 的 sources；文件缺失、损坏或列表为空时回退内置源。"""
+    target = path or config_file_path()
+    try:
+        with target.open("r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return DEFAULT_SOURCES
+    specs = parse_source_specs(data.get("sources") if isinstance(data, dict) else None)
+    return specs or DEFAULT_SOURCES
 
 
 def now_text() -> str:
@@ -815,6 +900,10 @@ class NodeRecord:
     score: float = 999999.0
     verified: bool = False
     static_only: bool = False
+    stream_status: str = ""
+    stream_ttfb_ms: int = 0
+    stream_mbps: float = 0.0
+    stream_grade: str = ""
 
 
 @dataclass
@@ -831,6 +920,10 @@ class RunConfig:
     priority_regions: tuple[str, ...] = PRIORITY_REGIONS
     sg_min: int = DEFAULT_SG_MIN
     drop_insecure: bool = True
+    stream_test: bool = False
+    stream_top_n: int = 60
+    stream_workers: int = 4
+    sources: tuple[SourceSpec, ...] = ()
 
 
 def is_insecure_node(node: dict) -> bool:
@@ -896,15 +989,20 @@ def arrange_records(
     """只调整导出顺序与数量，不改动节点本身的筛选结果。"""
     priority = [str(code).strip().upper() for code in (config.priority_regions or ())]
     priority = [code for code in priority if code]
+
+    # 实测达标（A/B 级）的节点置顶，其余再按地区优先排
+    stream_head = [r for r in records if getattr(r, "stream_grade", "") in ("A", "B")]
+    stream_head.sort(key=_record_sort_key)
+    pool = [r for r in records if getattr(r, "stream_grade", "") not in ("A", "B")]
     head: list[NodeRecord] = []
     for code in priority:
-        group = [r for r in records if r.region == code]
+        group = [r for r in pool if r.region == code]
         group.sort(key=_record_sort_key)
         head.extend(group)
     head_ids = {id(record) for record in head}
-    rest = [r for r in records if id(r) not in head_ids]
+    rest = [r for r in pool if id(r) not in head_ids]
     rest.sort(key=_record_sort_key)
-    ordered = head + rest
+    ordered = stream_head + head + rest
 
     if config.max_nodes and config.max_nodes > 0 and len(ordered) > config.max_nodes:
         dropped = len(ordered) - config.max_nodes
@@ -1945,24 +2043,33 @@ def source_mirrors(url: str) -> list[str]:
     return unique
 
 
-def fetch_sources(emit: Callable[[dict], None], cancel_event: threading.Event) -> list[dict]:
-    total = len(SOURCE_URLS)
+def fetch_sources(
+    emit: Callable[[dict], None],
+    cancel_event: threading.Event,
+    sources: Optional[Iterable[SourceSpec]] = None,
+) -> list[dict]:
+    specs = tuple(sources) if sources else load_source_specs()
+    total = len(specs)
     all_nodes: list[dict] = []
     session = requests.Session()
     session.headers.update({
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodeHunterPro/2.0",
         "Accept": "text/yaml,text/plain,*/*",
     })
-    for index, url in enumerate(SOURCE_URLS, start=1):
+    for index, spec in enumerate(specs, start=1):
         if cancel_event.is_set():
             break
-        candidates = source_mirrors(url)
-        if len(candidates) == 1:
-            candidates.append(url)
+        url = spec.url if isinstance(spec, SourceSpec) else str(spec)
+        hint = spec.region if isinstance(spec, SourceSpec) else ""
+        candidates = source_mirrors(url) or [url]
+        attempts = candidates[:3]
+        # 没有镜像可换的源（如直接托管的网站）再重试一次，避免偶发超时丢整份订阅。
+        if len(attempts) == 1:
+            attempts.append(url)
         emit({"type": "log", "text": f"抓取源 {index}/{total}：{urllib.parse.urlparse(url).netloc}"})
         parsed_count: Optional[int] = None
         last_error = ""
-        for attempt, candidate in enumerate(candidates[:3], start=1):
+        for attempt, candidate in enumerate(attempts, start=1):
             if cancel_event.is_set():
                 break
             try:
@@ -1978,15 +2085,21 @@ def fetch_sources(emit: Callable[[dict], None], cancel_event: threading.Event) -
                 proxies = data.get("proxies") if isinstance(data, dict) else None
                 if isinstance(proxies, list):
                     valid = [item for item in proxies if isinstance(item, dict)]
+                    if hint:
+                        for item in valid:
+                            item["_source_region"] = hint
                     all_nodes.extend(valid)
                     parsed_count = len(valid)
                     break
                 last_error = "未发现 proxies 列表"
             except Exception as exc:
                 last_error = clean_text(exc, 100)
-            if attempt < len(candidates[:3]):
-                next_host = urllib.parse.urlparse(candidates[attempt]).netloc
-                emit({"type": "log", "text": f"  ↳ 主地址失败，换用镜像：{next_host}"})
+            if attempt < len(attempts):
+                next_host = urllib.parse.urlparse(attempts[attempt]).netloc
+                if next_host == urllib.parse.urlparse(candidate).netloc:
+                    emit({"type": "log", "text": "  ↳ 重试同一地址"})
+                else:
+                    emit({"type": "log", "text": f"  ↳ 主地址失败，换用镜像：{next_host}"})
         if parsed_count is None:
             emit({"type": "log", "text": f"  ↳ 抓取失败：{last_error or '请求失败'}"})
         else:
@@ -2006,6 +2119,11 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
     type_counts: dict[str, int] = {}
     total = len(raw_nodes)
     for index, raw in enumerate(raw_nodes, start=1):
+        source_region = ""
+        if isinstance(raw, dict):
+            source_region = str(raw.get("_source_region") or "").strip().upper()
+            if source_region not in REGION_BY_CODE:
+                source_region = ""
         node = sanitize_node(raw)
         if node is None:
             invalid += 1
@@ -2018,6 +2136,10 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
             insecure += 1
             continue
         region = detect_region(str(node.get("name", "")))
+        # 专源（如整份订阅只有新加坡）在节点名没有地区信息时，用源标注的地区兜底。
+        if region is None and source_region:
+            region = source_region
+            node["name"] = f"{flag_for(region)} {node.get('name', '')}"[:96]
         if region is None:
             if not config.keep_unknown_region:
                 wrong_region += 1
@@ -2054,8 +2176,12 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
 def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: threading.Event) -> None:
     started = time.perf_counter()
     try:
-        emit({"type": "log", "text": f"开始任务 · 延迟上限 {config.latency_limit_ms}ms · {QUALITY_PRESETS[config.quality_mode]['label']}"})
-        raw_nodes = fetch_sources(emit, cancel_event)
+        sources = config.sources or DEFAULT_SOURCES
+        emit({"type": "log", "text": (
+            f"开始任务 · 延迟上限 {config.latency_limit_ms}ms · "
+            f"{QUALITY_PRESETS[config.quality_mode]['label']} · 数据源 {len(sources)} 个"
+        )})
+        raw_nodes = fetch_sources(emit, cancel_event, sources)
         if cancel_event.is_set():
             emit({"type": "cancelled"})
             return
@@ -2110,6 +2236,18 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
         if supplemented:
             verified.extend(supplemented)
 
+        if config.stream_test:
+            try:
+                import stream_probe
+                verified.sort(key=lambda item: (item.score, item.quick_latency))
+                stream_probe.run_stream_probe(
+                    verified, config.stream_top_n, log_line, cancel_event,
+                    workers=config.stream_workers,
+                )
+                verified.sort(key=lambda item: (item.score, item.quick_latency))
+            except Exception as exc:
+                log_line("流媒体测速异常，已跳过：%s" % str(exc)[:120])
+
         verified = arrange_records(verified, config, log_line)
 
         emit({"type": "progress", "value": 95.0, "status": "正在生成 Hiddify 订阅文件"})
@@ -2143,12 +2281,12 @@ except ImportError:  # GitHub Actions / headless Linux only uses the core pipeli
 
 
 COLORS = {
-    "bg": "#0B1220", "card": "#111C2E", "card2": "#17243A",
-    "border": "#263A58", "text": "#E6EDF7", "muted": "#8FA4C0",
-    "accent": "#22C55E", "accent_dark": "#168A42",
-    "blue": "#3B82F6", "blue_dark": "#2563EB",
-    "red": "#EF4444", "red_dark": "#B91C1C",
-    "yellow": "#FBBF24", "log_bg": "#080E18",
+    "bg": "#F7F8FA", "card": "#FFFFFF", "card2": "#F2F4F7",
+    "border": "#E4E7EC", "text": "#101828", "muted": "#667085",
+    "accent": "#2563EB", "accent_dark": "#1D4ED8",
+    "blue": "#2563EB", "blue_dark": "#1D4ED8",
+    "red": "#D92D20", "red_dark": "#B42318",
+    "yellow": "#DC6803", "log_bg": "#FFFFFF",
 }
 
 
@@ -2191,7 +2329,7 @@ class NodeHunterApp:
 
     def _configure_window(self) -> None:
         self.root.title(f"{APP_NAME} v{APP_VERSION} · Hiddify 节点质检工具")
-        self.root.geometry("1120x840")
+        self.root.geometry("1260x880")
         self.root.minsize(980, 700)
         self.root.configure(bg=COLORS["bg"])
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -2245,6 +2383,21 @@ class NodeHunterApp:
         self.root.option_add("*TCombobox*Listbox.selectBackground", COLORS["blue"])
         self.root.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
 
+    def _make_check(self, parent, text: str, variable, bg: str = None) -> tk.Label:
+        background = bg or COLORS["card"]
+        label = tk.Label(parent, text="", bg=background, fg=COLORS["muted"],
+                         font=(self.font_family, 9), anchor="w", cursor="hand2", justify="left")
+
+        def render(*_args):
+            mark = "\u2611" if variable.get() else "\u2610"
+            color = COLORS["accent"] if variable.get() else COLORS["muted"]
+            label.configure(text="%s  %s" % (mark, text), fg=color)
+
+        label.bind("<Button-1>", lambda _e: variable.set(not variable.get()))
+        variable.trace_add("write", render)
+        render()
+        return label
+
     def _make_button(self, parent, text: str, command, kind: str = "secondary",
                      font_size: int = 10, padx: int = 16, pady: int = 9) -> tk.Button:
         palettes = {
@@ -2272,7 +2425,7 @@ class NodeHunterApp:
         outer = tk.Frame(parent, bg=COLORS["card"], highlightbackground=COLORS["border"],
                          highlightthickness=1, bd=0)
         inner = tk.Frame(outer, bg=COLORS["card"])
-        inner.pack(fill="both", expand=True, padx=18, pady=15)
+        inner.pack(fill="both", expand=True, padx=16, pady=13)
         tk.Label(inner, text=title, bg=COLORS["card"], fg=COLORS["text"],
                  font=(self.font_family, 13, "bold"), anchor="w").pack(fill="x")
         if subtitle:
@@ -2285,37 +2438,64 @@ class NodeHunterApp:
         return outer, body
 
     def _build_ui(self) -> None:
-        self.root.grid_rowconfigure(2, weight=1)
+        self.root.grid_rowconfigure(0, weight=1)
         self.root.grid_columnconfigure(0, weight=1)
 
-        header = tk.Frame(self.root, bg=COLORS["bg"])
-        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 10))
-        header.grid_columnconfigure(0, weight=1)
-        title_box = tk.Frame(header, bg=COLORS["bg"])
-        title_box.grid(row=0, column=0, sticky="w")
-        tk.Label(title_box, text="节点捕食者", bg=COLORS["bg"], fg=COLORS["text"],
-                 font=(self.font_family, 22, "bold")).pack(side="left")
-        tk.Label(title_box, text="  PRO", bg=COLORS["bg"], fg=COLORS["accent"],
-                 font=(self.font_family, 12, "bold")).pack(side="left", pady=(8, 0))
-        tk.Label(header, text="Hiddify 专用 · 多轮质检 · 自动去劣", bg=COLORS["bg"],
-                 fg=COLORS["muted"], font=(self.font_family, 10)).grid(row=1, column=0, sticky="w", pady=(2, 0))
-        self.header_status = tk.Label(header, text="● 待机", bg=COLORS["card2"], fg=COLORS["accent"],
-                                      font=(self.font_family, 10, "bold"), padx=14, pady=7)
-        self.header_status.grid(row=0, column=1, rowspan=2, sticky="e")
+        shell = tk.Frame(self.root, bg=COLORS["bg"])
+        shell.grid(row=0, column=0, sticky="nsew")
+        shell.grid_rowconfigure(0, weight=1)
+        shell.grid_columnconfigure(1, weight=1)
 
-        nav = tk.Frame(self.root, bg=COLORS["bg"])
-        nav.grid(row=1, column=0, sticky="ew", padx=24, pady=(4, 12))
-        self.nav_buttons["filter"] = self._make_button(nav, "①  筛选策略", lambda: self.show_page("filter"), "secondary", 10)
-        self.nav_buttons["filter"].pack(side="left", padx=(0, 8))
-        self.nav_buttons["region"] = self._make_button(nav, "②  地区选择", lambda: self.show_page("region"), "secondary", 10)
-        self.nav_buttons["region"].pack(side="left", padx=(0, 8))
-        self.start_button = self._make_button(nav, "③  开始抓取", self.on_start, "primary", 11, padx=26, pady=9)
-        self.start_button.pack(side="left")
-        tk.Label(nav, text="  Hiddify 全协议订阅 · Reality / Hy2 / TUIC / AnyTLS / WG / SSH",
-                 bg=COLORS["bg"], fg=COLORS["muted"], font=(self.font_family, 9)).pack(side="left", padx=10)
+        sidebar = tk.Frame(shell, bg=COLORS["card"], width=232,
+                           highlightbackground=COLORS["border"], highlightthickness=1)
+        sidebar.grid(row=0, column=0, sticky="ns")
+        sidebar.grid_propagate(False)
+        sidebar.grid_rowconfigure(3, weight=1)
+        sidebar.grid_columnconfigure(0, weight=1)
 
-        self.content = tk.Frame(self.root, bg=COLORS["bg"])
-        self.content.grid(row=2, column=0, sticky="nsew", padx=24)
+        brand = tk.Frame(sidebar, bg=COLORS["card"])
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 14))
+        tk.Label(brand, text="节点掠食者", bg=COLORS["card"], fg=COLORS["text"],
+                 font=(self.font_family, 13, "bold")).pack(side="left")
+        tk.Label(brand, text=" v3.0 ", bg="#EFF4FF", fg=COLORS["accent"],
+                 font=(self.font_family, 8, "bold"), padx=5, pady=1).pack(side="left", padx=(6, 0))
+
+        self.start_button = self._make_button(sidebar, "开始抓取", self.on_start, "primary", 10, padx=16, pady=10)
+        self.start_button.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
+        nav = tk.Frame(sidebar, bg=COLORS["card"])
+        nav.grid(row=2, column=0, sticky="ew", padx=10)
+        for key, label in (("filter", "筛选策略"), ("region", "地区选择")):
+            btn = tk.Button(nav, text=label, command=lambda k=key: self.show_page(k),
+                            bg=COLORS["card"], fg=COLORS["muted"], activebackground="#EFF4FF",
+                            activeforeground=COLORS["accent"], relief="flat", bd=0,
+                            highlightthickness=0, cursor="hand2", anchor="w", padx=12, pady=8,
+                            font=(self.font_family, 10))
+            btn.pack(fill="x", pady=1)
+            self.nav_buttons[key] = btn
+        self.stop_button = self._make_button(nav, "停止任务", self.on_stop, "danger", 9, padx=16, pady=8)
+
+        info = tk.Frame(sidebar, bg=COLORS["card"])
+        info.grid(row=4, column=0, sticky="ew", padx=16, pady=(8, 8))
+        tk.Label(info, text="工作区", bg=COLORS["card"], fg=COLORS["muted"],
+                 font=(self.font_family, 8)).pack(anchor="w")
+        self.output_label = tk.Label(info, text=str(self.output_dir), bg=COLORS["card"], fg=COLORS["text"],
+                                     font=(self.font_family, 9), anchor="w", justify="left", wraplength=190)
+        self.output_label.pack(anchor="w", pady=(2, 6))
+        self._make_button(info, "更改目录", self.choose_output_dir, "ghost", 9, padx=10, pady=4).pack(anchor="w")
+
+        foot = tk.Frame(sidebar, bg=COLORS["card"], highlightbackground=COLORS["border"], highlightthickness=0)
+        foot.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 16))
+        self.header_status = tk.Label(foot, text="● 待机", bg="#F2F4F7", fg=COLORS["muted"],
+                                      font=(self.font_family, 9, "bold"), padx=10, pady=5)
+        self.header_status.pack(anchor="w")
+
+        outer = tk.Frame(shell, bg=COLORS["bg"])
+        outer.grid(row=0, column=1, sticky="nsew")
+        outer.grid_rowconfigure(0, weight=1)
+        outer.grid_columnconfigure(0, weight=1)
+
+        self.content = tk.Frame(outer, bg=COLORS["bg"])
+        self.content.grid(row=0, column=0, sticky="nsew", padx=22, pady=(18, 0))
         self.content.grid_rowconfigure(0, weight=1)
         self.content.grid_columnconfigure(0, weight=1)
         self.pages = {
@@ -2325,7 +2505,9 @@ class NodeHunterApp:
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
 
+        self.footer_host = outer
         self._build_footer()
+
     def _build_filter_page(self) -> tk.Frame:
         page = tk.Frame(self.content, bg=COLORS["bg"])
         page.grid_rowconfigure(1, weight=1)
@@ -2342,7 +2524,7 @@ class NodeHunterApp:
         cards.grid(row=1, column=0, sticky="nsew")
         for column in range(3):
             cards.grid_columnconfigure(column, weight=1, uniform="filtercards")
-        cards.grid_rowconfigure(0, weight=1)
+        cards.grid_rowconfigure(0, weight=1, minsize=268)
 
         latency_card, latency_body = self._make_card(cards, "01 · 延迟门槛", "TCP 建连延迟上限，超过即淘汰")
         latency_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6), pady=(0, 10))
@@ -2362,9 +2544,8 @@ class NodeHunterApp:
         self.custom_latency_spin.pack(side="left", padx=(8, 4))
         tk.Label(custom_row, text="ms", bg=COLORS["card"], fg=COLORS["muted"],
                  font=(self.font_family, 9)).pack(side="left")
-        tk.Label(latency_body, text="建议 360ms 起步；优先选择延迟低且抖动小的节点。",
-                 bg=COLORS["card"], fg=COLORS["muted"], font=(self.font_family, 9),
-                 justify="left", wraplength=270).pack(anchor="w", pady=(14, 0))
+        tk.Label(latency_body, text="建议 360ms 起步。", bg=COLORS["card"], fg=COLORS["muted"],
+                 font=(self.font_family, 9), justify="left").pack(anchor="w", pady=(12, 0))
 
         quality_card, quality_body = self._make_card(cards, "02 · 稳定性质检", "多轮探测 + TLS 握手 + 抖动限制")
         quality_card.grid(row=0, column=1, sticky="nsew", padx=6, pady=(0, 10))
@@ -2399,6 +2580,11 @@ class NodeHunterApp:
         self.threads_var = tk.IntVar(value=80)
         self._spin_row(perf_body, "最多保留", self.max_nodes_var, 0, 500, 10, "个（0=不限）")
         self._spin_row(perf_body, "并发线程", self.threads_var, 10, 300, 10, "个")
+        self.stream_test_var = tk.BooleanVar(value=False)
+        self._make_check(perf_body, "流媒体测速（真连，耗时约 5-9 分钟）",
+                         self.stream_test_var).pack(anchor="w", pady=(8, 0))
+        self.stream_top_var = tk.IntVar(value=60)
+        self._spin_row(perf_body, "测速数量", self.stream_top_var, 10, 150, 10, "个")
         tk.Label(perf_body, text="输出目录", bg=COLORS["card"], fg=COLORS["muted"],
                  font=(self.font_family, 9)).pack(anchor="w", pady=(12, 3))
         path_row = tk.Frame(perf_body, bg=COLORS["card"])
@@ -2407,9 +2593,9 @@ class NodeHunterApp:
                                      font=(self.font_family, 8), anchor="w", justify="left")
         self.output_label.pack(side="left", fill="x", expand=True)
         self._make_button(path_row, "更改", self.choose_output_dir, "ghost", 8, padx=8, pady=5).pack(side="right")
-        tk.Label(perf_body, text="输出：TXT / 纯链接 / Clash Meta YAML / sing-box JSON。\nUDP/QUIC 协议只做静态校验。",
-                 bg=COLORS["card"], fg=COLORS["muted"], font=(self.font_family, 8),
-                 justify="left", wraplength=260).pack(anchor="w", pady=(9, 0))
+        tk.Label(perf_body, text="输出 TXT / YAML / JSON 共四份。", bg=COLORS["card"],
+                 fg=COLORS["muted"], font=(self.font_family, 8),
+                 justify="left").pack(anchor="w", pady=(9, 0))
 
         info = tk.Frame(page, bg=COLORS["card2"], highlightbackground=COLORS["border"], highlightthickness=1)
         info.grid(row=2, column=0, sticky="ew", pady=(0, 2))
@@ -2509,18 +2695,16 @@ class NodeHunterApp:
         bottom = tk.Frame(page, bg=COLORS["bg"])
         bottom.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         self.keep_unknown_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            bottom, text="保留无法识别地区的节点（可能包含不需要的地区，默认关闭）",
-            variable=self.keep_unknown_var, style="Card.TCheckbutton",
-        ).pack(side="left")
+        self._make_check(bottom, "保留无法识别地区的节点（可能包含不需要的地区，默认关闭）",
+                         self.keep_unknown_var, COLORS["bg"]).pack(side="left")
         tk.Label(bottom, text="地区识别依据：国旗 Emoji、国家名、常见城市名和国家代码。",
                  bg=COLORS["bg"], fg=COLORS["muted"], font=(self.font_family, 8)).pack(side="right")
         self._update_region_count()
         return page
 
     def _build_footer(self) -> None:
-        footer = tk.Frame(self.root, bg=COLORS["bg"])
-        footer.grid(row=3, column=0, sticky="ew", padx=24, pady=(12, 18))
+        footer = tk.Frame(self.footer_host, bg=COLORS["bg"])
+        footer.grid(row=1, column=0, sticky="ew", padx=22, pady=(12, 16))
         footer.grid_columnconfigure(0, weight=1)
 
         progress_card = tk.Frame(footer, bg=COLORS["card"], highlightbackground=COLORS["border"], highlightthickness=1)
@@ -2555,7 +2739,7 @@ class NodeHunterApp:
         log_card.grid(row=1, column=0, sticky="ew", pady=(10, 0))
         log_card.grid_columnconfigure(0, weight=1)
         self.log_text = scrolledtext.ScrolledText(
-            log_card, height=8, bg=COLORS["log_bg"], fg="#B9C8DA", insertbackground=COLORS["text"],
+            log_card, height=5, bg=COLORS["log_bg"], fg="#344054", insertbackground=COLORS["text"],
             relief="flat", bd=0, highlightthickness=0,
             font=("Consolas" if self.font_family != "TkDefaultFont" else "Courier New", 9),
             padx=12, pady=9, wrap="word", state="disabled")
@@ -2567,9 +2751,9 @@ class NodeHunterApp:
         self.pages[page_name].tkraise()
         for name, button in self.nav_buttons.items():
             if name == page_name:
-                button.configure(bg=COLORS["blue"], fg="#FFFFFF", activebackground=COLORS["blue_dark"])
+                button.configure(bg="#EFF4FF", fg=COLORS["accent"], activebackground="#E0EBFF")
             else:
-                button.configure(bg=COLORS["card2"], fg=COLORS["text"], activebackground=COLORS["border"])
+                button.configure(bg=COLORS["card"], fg=COLORS["muted"], activebackground=COLORS["card2"])
 
     def _update_latency_widgets(self) -> None:
         state = "normal" if self.latency_choice.get() == "custom" else "disabled"
@@ -2604,10 +2788,10 @@ class NodeHunterApp:
             region = REGION_BY_CODE[code]
             if var.get():
                 button.configure(text=f"☑  {flag_for(code)}  {region['cn']} · {region['en']}",
-                                 bg="#123626", fg=COLORS["text"])
+                                 bg="#EFF4FF", fg=COLORS["accent"])
             else:
                 button.configure(text=f"☐  {flag_for(code)}  {region['cn']} · {region['en']}",
-                                 bg=COLORS["card"], fg=COLORS["muted"])
+                                 bg="#F9FAFB", fg=COLORS["muted"])
 
     def _set_all_regions(self, value: bool) -> None:
         for var in self.region_vars.values():
@@ -2674,6 +2858,9 @@ class NodeHunterApp:
             selected_regions=selected_regions,
             keep_unknown_region=bool(self.keep_unknown_var.get()),
             output_dir=self.output_dir,
+            stream_test=bool(self.stream_test_var.get()),
+            stream_top_n=self._safe_int_var(self.stream_top_var, 60, 10, 150),
+            sources=load_source_specs(),
         )
         self.cancel_event.clear()
         self.running = True
@@ -2701,13 +2888,13 @@ class NodeHunterApp:
 
     def _set_running_ui(self, running: bool) -> None:
         if running:
-            self.start_button.configure(state="disabled", bg=COLORS["card2"], text="③  抓取中...")
+            self.start_button.configure(state="disabled", bg="#93B4F7", text="抓取中...")
             self.nav_buttons["filter"].configure(state="disabled")
             self.nav_buttons["region"].configure(state="disabled")
-            self.stop_button.pack(side="left")
+            self.stop_button.pack(fill="x", pady=(8, 0))
             self.stop_button.configure(state="normal", text="停止任务")
         else:
-            self.start_button.configure(state="normal", bg=COLORS["accent"], text="③  开始抓取")
+            self.start_button.configure(state="normal", bg=COLORS["accent"], text="开始抓取")
             self.nav_buttons["filter"].configure(state="normal")
             self.nav_buttons["region"].configure(state="normal")
             self.stop_button.pack_forget()

@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: update-free-nodes
@@ -62,3 +63,23 @@ jobs:
           git commit -m "update $(date -u +'%Y-%m-%d %H:%M UTC')"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" output
 
+      - name: Prune old runs
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CURRENT_RUN: ${{ github.run_id }}
+          KEEP: "10"
+        run: |
+          gh api "repos/$REPO/actions/workflows/update-nodes.yml/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.id != ($CURRENT_RUN|tonumber)) | .id" \
+            | tail -n +$((KEEP + 1)) > /tmp/prune.txt || true
+          count=0
+          while read -r id; do
+            [ -z "$id" ] && continue
+            if gh api -X DELETE "repos/$REPO/actions/runs/$id" >/dev/null 2>&1; then
+              count=$((count + 1))
+            fi
+          done < /tmp/prune.txt
+          echo "已删除历史运行记录 $count 条，保留最近 $KEEP 条。"

@@ -14,6 +14,27 @@
   ],
   "sg_min": 10,
   "drop_insecure": true,
+  "stream_test": false,
+  "stream_top_n": 60,
+  "sources": [
+    "https://ghproxy.net/https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml",
+    "https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml",
+    "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
+    "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
+    "https://cdn.jsdelivr.net/gh/free18/v2ray@main/c.yaml",
+    "https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.yml",
+    "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
+    "https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash",
+    "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
+    "https://sunmiao4458.github.io/free-proxy-airport/clash.yaml",
+    {
+      "url": "https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-SG.yaml",
+      "region": "SG"
+    },
+    "https://leidahub.top/clash.yaml",
+    "https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/nodev2ray.yaml",
+    "https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/clashmeta.yaml"
+  ],
   "regions": [
     "JP",
     "SG",
