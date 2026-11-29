@@ -39,6 +39,8 @@ import dns.exception
 import dns.resolver
 from ruamel.yaml import YAML
 
+import geoip
+
 APP_NAME = "节点掠食者"
 APP_VERSION = "3.0"
 OUTPUT_TXT = "clean_nodes.txt"
@@ -113,6 +115,7 @@ SUPPORTED_VLESS_FLOWS = {"", "xtls-rprx-vision", "xtls-rprx-vision-udp443"}
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 HOST_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]+$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+FLAG_PREFIX_RE = re.compile(r"^\s*([\U0001F1E6-\U0001F1FF]{2})\s*")
 
 QUALITY_PRESETS = {
     "fast": {"label": "极速（1轮，不推荐）", "attempts": 1, "required": 1},
@@ -254,6 +257,27 @@ def load_source_specs(path: Optional[Path] = None) -> tuple[SourceSpec, ...]:
         return DEFAULT_SOURCES
     specs = parse_source_specs(data.get("sources") if isinstance(data, dict) else None)
     return specs or DEFAULT_SOURCES
+
+
+def load_geo_settings(path: Optional[Path] = None) -> tuple[bool, bool, int]:
+    """读取 config.json 的地理校正开关，返回 (启用, 允许在线兜底, 库最大天数)。"""
+    target = path or config_file_path()
+    try:
+        with target.open("r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return True, True, 30
+    if not isinstance(data, dict):
+        return True, True, 30
+    try:
+        days = int(data.get("geo_db_days", 30))
+    except (TypeError, ValueError):
+        days = 30
+    return (
+        bool(data.get("geo_label", True)),
+        bool(data.get("geo_online", True)),
+        max(7, min(365, days)),
+    )
 
 
 def now_text() -> str:
@@ -887,12 +911,14 @@ class ProbeAttempt:
     latency_ms: int = 0
     tls_ok: bool = True
     error: str = ""
+    ip: str = ""
 
 
 @dataclass
 class NodeRecord:
     node: dict
     region: Optional[str] = None
+    geo_region: str = ""
     quick_latency: int = 0
     latencies: list[int] = field(default_factory=list)
     failures: int = 0
@@ -900,6 +926,7 @@ class NodeRecord:
     score: float = 999999.0
     verified: bool = False
     static_only: bool = False
+    ip: str = ""
     stream_status: str = ""
     stream_ttfb_ms: int = 0
     stream_mbps: float = 0.0
@@ -924,6 +951,10 @@ class RunConfig:
     stream_top_n: int = 60
     stream_workers: int = 4
     sources: tuple[SourceSpec, ...] = ()
+    # 地理校正：拿节点入口 IP 查归属国，只修名称标签，不影响本轮的排序/保底。
+    geo_label: bool = True
+    geo_online: bool = True
+    geo_db_days: int = 30
 
 
 def is_insecure_node(node: dict) -> bool:
@@ -1035,6 +1066,9 @@ def query_string(pairs: Iterable[tuple[str, Any]]) -> str:
 
 def display_node_name(node: dict) -> str:
     name = clean_text(node.get("name") or "Node", 90)
+    # 已经带国旗前缀（地理校正后的标准格式）就不要再叠加。
+    if FLAG_PREFIX_RE.match(name):
+        return name
     region = detect_region(name)
     if region:
         flag = flag_for(region)
@@ -1834,7 +1868,7 @@ def probe_once(node: dict, latency_limit_ms: int, timeout_s: float) -> ProbeAtte
                     sock.close()
             except Exception:
                 pass
-            return ProbeAttempt(True, latency_ms=latency_ms, tls_ok=True)
+            return ProbeAttempt(True, latency_ms=latency_ms, tls_ok=True, ip=str(sockaddr[0]))
         except Exception as exc:
             last_error = clean_text(exc, 80) or last_error
             if sock is not None:
@@ -1909,6 +1943,8 @@ def run_quick_probe(
             record.quick_latency = result.latency_ms
             record.latencies = [result.latency_ms]
             record.tls_ok = result.tls_ok
+            if result.ip:
+                record.ip = result.ip
         else:
             record.failures += 1
 
@@ -1937,6 +1973,10 @@ def run_quick_probe(
                 record.static_only = True
                 record.verified = True
                 record.score = 5000.0 + index
+                try:
+                    record.ip = str(addresses[0][3][0])
+                except (IndexError, TypeError):
+                    pass
                 alive_udp.append(record)
             if index % 20 == 0 or index == len(udp_records):
                 pct = progress_end - 2.0 + 2.0 * index / max(1, len(udp_records))
@@ -1981,6 +2021,8 @@ def run_quality_probe(
             if attempt.ok:
                 record.latencies.append(attempt.latency_ms)
                 record.tls_ok = record.tls_ok and attempt.tls_ok
+                if attempt.ip:
+                    record.ip = attempt.ip
             else:
                 record.failures += 1
         successes = len(record.latencies)
@@ -2173,13 +2215,113 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
     return records
 
 
+def split_flag_prefix(name: str) -> tuple[str, str]:
+    """把节点名开头的国旗 emoji 拆出来，返回 (国旗, 剩余名称)。"""
+    text = str(name or "")
+    match = FLAG_PREFIX_RE.match(text)
+    if match:
+        return match.group(1), text[match.end():]
+    return "", text
+
+
+def _apply_geo_label(record: NodeRecord, code: str, log: Callable[[str], None]) -> bool:
+    """按 IP 国家码修正节点名，返回是否属于"名称与 IP 冲突"。
+
+    名称与 IP 一致：只补国旗+简写前缀；
+    不一致：以 IP 为准改写前缀，并逐条写日志。
+    """
+    code = str(code or "").strip().upper()
+    if len(code) != 2 or not code.isalpha():
+        return False
+    name = str(record.node.get("name") or "")
+    old_flag, rest = split_flag_prefix(name)
+    target_flag = flag_for(code)
+    labeled = f"{target_flag} {code} · {rest or name}"[:96]
+    if record.region == code:
+        # 名称与 IP 一致：只统一成"国旗 + 简写 + 原名"的前缀形式。
+        record.node["name"] = labeled
+        record.geo_region = code
+        return False
+    record.geo_region = code
+    record.node["name"] = labeled
+    log(f"  ↳ 地理冲突：{record.region or '未知'} → {code}  {rest or name}（{record.ip}）")
+    return True
+
+
+def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Callable[[str], None]) -> None:
+    """对通过复测的节点做 IP 归属地校正（离线库优先，查不到走在线接口）。"""
+    if not config.geo_label or not records:
+        return
+    if geoip.available_db() is None:
+        # 首次运行（例如 GitHub Actions）先同步下载一次离线库，避免整批走在线接口。
+        if geoip.update_database():
+            log("离线 IP 库已下载")
+        else:
+            log("离线 IP 库不可用，改用在线查询")
+    else:
+        geoip.auto_update_async(max_age_days=max(7, int(config.geo_db_days)))
+    log("地理校正数据源：DB-IP Lite（CC BY 4.0），在线兜底 ip-api.com")
+    checked = matched = corrected = cdn = unresolved = 0
+    pending: list[NodeRecord] = []
+    for record in records:
+        ip = record.ip
+        if not ip:
+            server = str(record.node.get("server") or "")
+            port = normalize_port(record.node.get("port"))
+            try:
+                addresses = resolve_addresses(server, port) if server and port else []
+            except Exception:
+                addresses = []
+            if addresses:
+                try:
+                    ip = str(addresses[0][3][0])
+                    record.ip = ip
+                except (IndexError, TypeError):
+                    ip = ""
+        if not ip:
+            unresolved += 1
+            continue
+        if geoip.is_cdn(ip):
+            cdn += 1
+            continue
+        code = geoip.lookup(ip)
+        if not code:
+            pending.append(record)
+            continue
+        if _apply_geo_label(record, code, log):
+            corrected += 1
+        else:
+            matched += 1
+    if pending and config.geo_online:
+        online = geoip.online_lookup([item.ip for item in pending if item.ip])
+        for record in pending:
+            code = online.get(record.ip, "")
+            if not code:
+                unresolved += 1
+                continue
+            if _apply_geo_label(record, code, log):
+                corrected += 1
+            else:
+                matched += 1
+    elif pending:
+        unresolved += len(pending)
+    # 加前缀后可能出现重名，重新保证导出名唯一（sing-box 的 tag 不能重复）。
+    ensure_unique_names([item.node for item in records])
+    checked = len(records) - cdn - unresolved
+    log(
+        f"地理校正：检查 {checked} 个，名称一致 {matched}，冲突修正 {corrected}，"
+        f"CDN/anycast 跳过 {cdn}，无法定位 {unresolved}"
+    )
+
+
 def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: threading.Event) -> None:
     started = time.perf_counter()
     try:
         sources = config.sources or DEFAULT_SOURCES
         emit({"type": "log", "text": (
             f"开始任务 · 延迟上限 {config.latency_limit_ms}ms · "
-            f"{QUALITY_PRESETS[config.quality_mode]['label']} · 数据源 {len(sources)} 个"
+            f"{QUALITY_PRESETS[config.quality_mode]['label']} · 数据源 {len(sources)} 个 · "
+            f"地理校正 {'开' if config.geo_label else '关'}"
         )})
         raw_nodes = fetch_sources(emit, cancel_event, sources)
         if cancel_event.is_set():
@@ -2249,6 +2391,7 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
                 log_line("流媒体测速异常，已跳过：%s" % str(exc)[:120])
 
         verified = arrange_records(verified, config, log_line)
+        apply_geo_correction(verified, config, log_line)
 
         emit({"type": "progress", "value": 95.0, "status": "正在生成 Hiddify 订阅文件"})
         result = save_outputs(verified, config, lambda text: emit({"type": "log", "text": text}))
@@ -2849,6 +2992,7 @@ class NodeHunterApp:
             return
         quality_key = self._quality_key()
         jitter = self._safe_int_var(self.jitter_var, 120, 30, 1000) if quality_key != "fast" else 9999
+        geo_label, geo_online, geo_days = load_geo_settings()
         config = RunConfig(
             latency_limit_ms=self._latency_limit(),
             quality_mode=quality_key,
@@ -2861,6 +3005,9 @@ class NodeHunterApp:
             stream_test=bool(self.stream_test_var.get()),
             stream_top_n=self._safe_int_var(self.stream_top_var, 60, 10, 150),
             sources=load_source_specs(),
+            geo_label=geo_label,
+            geo_online=geo_online,
+            geo_db_days=geo_days,
         )
         self.cancel_event.clear()
         self.running = True

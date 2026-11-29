@@ -14,6 +14,9 @@
   ],
   "sg_min": 10,
   "drop_insecure": true,
+  "geo_label": true,
+  "geo_online": true,
+  "geo_db_days": 30,
   "stream_test": false,
   "stream_top_n": 60,
   "sources": [

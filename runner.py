@@ -74,6 +74,9 @@ def main() -> int:
         sg_min=max(0, int(raw.get("sg_min", app.DEFAULT_SG_MIN))),
         drop_insecure=bool(raw.get("drop_insecure", True)),
         sources=sources,
+        geo_label=bool(raw.get("geo_label", True)),
+        geo_online=bool(raw.get("geo_online", True)),
+        geo_db_days=max(7, min(365, int(raw.get("geo_db_days", 30)))),
     )
     if cfg.quality_mode not in app.QUALITY_PRESETS:
         cfg.quality_mode = "balanced"

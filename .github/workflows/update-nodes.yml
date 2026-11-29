@@ -1,4 +1,4 @@
-﻿name: Update free nodes
+name: Update free nodes
 
 on:
   schedule:
@@ -10,6 +10,7 @@ on:
     paths:
       - "app.py"
       - "runner.py"
+      - "geoip.py"
       - "config.json"
       - "requirements.txt"
       - ".github/workflows/update-nodes.yml"

@@ -1,3 +1,4 @@
-﻿requests>=2.32
+requests>=2.32
 ruamel.yaml>=0.18
 dnspython>=2.7
+maxminddb>=2.6
