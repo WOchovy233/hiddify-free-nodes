@@ -35,13 +35,14 @@ GEOLITE2_RAW_URL = "https://raw.githubusercontent.com/Loyalsoldier/geoip/release
 DB_MAX_AGE_DAYS = 30
 ONLINE_BATCH_URL = "http://ip-api.com/batch?fields=status,countryCode,query"
 
-# 常见 CDN / anycast 网段：这些 IP 的地理位置不可靠，调用方应跳过校正。
-CDN_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
-    # Cloudflare
+# 常见 CDN / anycast 网段：这些 IP 的地理位置不可靠，调用方应跳过地理校正。
+CLOUDFLARE_NETWORKS = (
     "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
     "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
     "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
     "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22", "1.1.1.0/24", "1.0.0.0/24",
+)
+OTHER_CDN_NETWORKS = (
     # Fastly
     "151.101.0.0/16", "199.232.0.0/16", "23.235.32.0/20", "43.249.72.0/22",
     "103.244.50.0/24", "103.245.222.0/23", "104.156.80.0/20", "146.75.0.0/16",
@@ -54,7 +55,11 @@ CDN_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
     "23.32.0.0/11",
     # Google 前端（anycast）
     "142.250.0.0/15", "172.217.0.0/16", "216.58.192.0/19",
-))
+)
+CDN_NETWORKS = tuple(
+    ipaddress.ip_network(net) for net in CLOUDFLARE_NETWORKS + OTHER_CDN_NETWORKS
+)
+CLOUDFLARE_RANGES = tuple(ipaddress.ip_network(net) for net in CLOUDFLARE_NETWORKS)
 
 _lock = threading.Lock()
 _reader = None
@@ -188,12 +193,21 @@ def lookup(ip: str) -> str:
     return code
 
 
-def is_cdn(ip: str) -> bool:
+def cdn_kind(ip: str) -> str:
+    """判断 IP 属于哪类 CDN：Cloudflare 返回 CF，其它 CDN/anycast 返回 CDN，否则空串。"""
     try:
         addr = ipaddress.ip_address(str(ip).strip())
     except ValueError:
-        return False
-    return any(addr in net for net in CDN_NETWORKS)
+        return ""
+    if any(addr in net for net in CLOUDFLARE_RANGES):
+        return "CF"
+    if any(addr in net for net in CDN_NETWORKS):
+        return "CDN"
+    return ""
+
+
+def is_cdn(ip: str) -> bool:
+    return bool(cdn_kind(ip))
 
 
 def online_lookup(ips: list[str], timeout: float = 8.0) -> dict[str, str]:

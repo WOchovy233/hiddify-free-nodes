@@ -2248,6 +2248,23 @@ def _apply_geo_label(record: NodeRecord, code: str, log: Callable[[str], None]) 
     return True
 
 
+def _apply_cdn_label(record: NodeRecord, ip: str) -> bool:
+    """CDN/anycast 节点不查 IP 归属，改用节点名里的地区并标记 (CF)/(CDN)。
+
+    Cloudflare 标记 (CF)，其它 CDN（Fastly/CloudFront/Akamai 等）标记 (CDN)。
+    """
+    kind = geoip.cdn_kind(ip)
+    if not kind:
+        return False
+    name = str(record.node.get("name") or "")
+    region = detect_region(name) or (record.region or "")
+    if region not in REGION_BY_CODE:
+        return False
+    _old_flag, rest = split_flag_prefix(name)
+    record.node["name"] = f"{flag_for(region)} {region}({kind}) · {rest or name}"[:96]
+    return True
+
+
 def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Callable[[str], None]) -> None:
     """对通过复测的节点做 IP 归属地校正（离线库优先，查不到走在线接口）。"""
     if not config.geo_label or not records:
@@ -2261,7 +2278,7 @@ def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Call
     else:
         geoip.auto_update_async(max_age_days=max(7, int(config.geo_db_days)))
     log("地理校正数据源：DB-IP Lite（CC BY 4.0）/ GeoLite2 镜像（CC BY-SA 4.0），在线兜底 ip-api.com")
-    checked = matched = corrected = cdn = unresolved = 0
+    checked = matched = corrected = cdn_marked = cdn_unknown = unresolved = 0
     pending: list[NodeRecord] = []
     for record in records:
         ip = record.ip
@@ -2282,7 +2299,10 @@ def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Call
             unresolved += 1
             continue
         if geoip.is_cdn(ip):
-            cdn += 1
+            if _apply_cdn_label(record, ip):
+                cdn_marked += 1
+            else:
+                cdn_unknown += 1
             continue
         code = geoip.lookup(ip)
         if not code:
@@ -2307,10 +2327,10 @@ def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Call
         unresolved += len(pending)
     # 加前缀后可能出现重名，重新保证导出名唯一（sing-box 的 tag 不能重复）。
     ensure_unique_names([item.node for item in records])
-    checked = len(records) - cdn - unresolved
+    checked = len(records) - cdn_marked - cdn_unknown - unresolved
     log(
-        f"地理校正：检查 {checked} 个，名称一致 {matched}，冲突修正 {corrected}，"
-        f"CDN/anycast 跳过 {cdn}，无法定位 {unresolved}"
+        f"地理校正：检查 {checked} 个，名称一致 {matched}，冲突修正 {corrected}；"
+        f"CDN/anycast 标记 {cdn_marked} 个（CF/CDN），无法标记 {cdn_unknown} 个，无法定位 {unresolved}"
     )
 
 
