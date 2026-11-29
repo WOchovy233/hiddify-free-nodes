@@ -2260,7 +2260,7 @@ def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Call
             log("离线 IP 库不可用，改用在线查询")
     else:
         geoip.auto_update_async(max_age_days=max(7, int(config.geo_db_days)))
-    log("地理校正数据源：DB-IP Lite / GeoLite2（CC BY 4.0 / CC BY-SA 4.0），在线兜底 ip-api.com")
+    log("地理校正数据源：DB-IP Lite（CC BY 4.0）/ GeoLite2 镜像（CC BY-SA 4.0），在线兜底 ip-api.com")
     checked = matched = corrected = cdn = unresolved = 0
     pending: list[NodeRecord] = []
     for record in records:

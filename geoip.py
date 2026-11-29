@@ -6,7 +6,7 @@
 
 数据来源声明：
 - 离线库：DB-IP Lite（https://db-ip.com，CC BY 4.0）
-- 备用离线库：GeoLite2-Country（P3TERX 镜像，CC BY-SA 4.0）
+- 备用离线库：Loyalsoldier GeoIP（MaxMind GeoLite2 数据，CC BY-SA 4.0）
 - 在线兜底：ip-api.com 免费接口
 """
 
@@ -28,9 +28,10 @@ from typing import Optional
 
 DB_FILENAME = "dbip-country-lite.mmdb"
 DB_URL = "https://download.db-ip.com/free/dbip-country-lite-{month}.mmdb.gz"
-# GitHub 托管的 GeoLite2 镜像：GitHub Actions 访问不了 db-ip.com 时兜底。
-GEOLITE2_CDN_URL = "https://cdn.jsdelivr.net/gh/P3TERX/GeoLite.mmdb@download/GeoLite2-Country.mmdb"
-GEOLITE2_RAW_URL = "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb"
+# GitHub 托管的 GeoIP 镜像：GitHub Actions 访问不了 db-ip.com 时兜底。
+# Loyalsoldier 的 Country.mmdb 覆盖完整（P3TERX 的镜像实测缺很多网段，已弃用）。
+GEOLITE2_CDN_URL = "https://cdn.jsdelivr.net/gh/Loyalsoldier/geoip@release/Country.mmdb"
+GEOLITE2_RAW_URL = "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb"
 DB_MAX_AGE_DAYS = 30
 ONLINE_BATCH_URL = "http://ip-api.com/batch?fields=status,countryCode,query"
 
@@ -177,6 +178,10 @@ def lookup(ip: str) -> str:
                 country = data.get("country")
                 if isinstance(country, dict):
                     code = str(country.get("iso_code") or "").strip().upper()
+    # Loyalsoldier 等聚合库对特殊网段会返回 GOOGLE/CLOUDFLARE 这类分类名，
+    # 只接受两位 ISO 国家码，其余交给在线接口。
+    if len(code) != 2 or not code.isalpha():
+        code = ""
     if code:
         with _lock:
             _cache[text] = code
@@ -239,7 +244,14 @@ def _db_sources() -> list[str]:
 def _fetch_database(url: str, timeout: float) -> Optional[bytes]:
     """下载数据库；自动识别 gzip 压缩包和原始 .mmdb。"""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "NodeHunter/geo"})
+        req = urllib.request.Request(url, headers={
+            # 部分站点会对陌生 UA 直接返回 403，这里用常见浏览器 UA。
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "*/*",
+        })
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read()
     except Exception:
