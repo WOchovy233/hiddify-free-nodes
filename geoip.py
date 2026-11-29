@@ -5,7 +5,8 @@
 带外置库时优先用它，没有则用打包进 exe 的副本。
 
 数据来源声明：
-- 离线库：DB-IP Lite（https://db-ip.com），CC BY 4.0
+- 离线库：DB-IP Lite（https://db-ip.com，CC BY 4.0）
+- 备用离线库：GeoLite2-Country（P3TERX 镜像，CC BY-SA 4.0）
 - 在线兜底：ip-api.com 免费接口
 """
 
@@ -27,6 +28,9 @@ from typing import Optional
 
 DB_FILENAME = "dbip-country-lite.mmdb"
 DB_URL = "https://download.db-ip.com/free/dbip-country-lite-{month}.mmdb.gz"
+# GitHub 托管的 GeoLite2 镜像：GitHub Actions 访问不了 db-ip.com 时兜底。
+GEOLITE2_CDN_URL = "https://cdn.jsdelivr.net/gh/P3TERX/GeoLite.mmdb@download/GeoLite2-Country.mmdb"
+GEOLITE2_RAW_URL = "https://raw.githubusercontent.com/P3TERX/GeoLite.mmdb/download/GeoLite2-Country.mmdb"
 DB_MAX_AGE_DAYS = 30
 ONLINE_BATCH_URL = "http://ip-api.com/batch?fields=status,countryCode,query"
 
@@ -217,48 +221,65 @@ def online_lookup(ips: list[str], timeout: float = 8.0) -> dict[str, str]:
     return result
 
 
-def update_database(target_dir: Optional[Path] = None, timeout: float = 40.0) -> Optional[Path]:
-    """下载当月（失败则上月）DB-IP Lite 并原子替换。返回新库路径或 None。"""
+def _db_sources() -> list[str]:
+    """按优先级返回离线库下载地址：DB-IP 当月/上月，失败再用 GeoLite2 镜像。"""
+    now = datetime.now(timezone.utc)
+    urls: list[str] = []
+    for offset in range(0, 2):
+        year, month = now.year, now.month - offset
+        while month <= 0:
+            month += 12
+            year -= 1
+        urls.append(DB_URL.format(month=f"{year}-{month:02d}"))
+    urls.append(GEOLITE2_CDN_URL)
+    urls.append(GEOLITE2_RAW_URL)
+    return urls
+
+
+def _fetch_database(url: str, timeout: float) -> Optional[bytes]:
+    """下载数据库；自动识别 gzip 压缩包和原始 .mmdb。"""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "NodeHunter/geo"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+    except Exception:
+        return None
+    if not data or len(data) < 1024 * 1024:
+        return None
+    if data[:2] == b"\x1f\x8b":
+        try:
+            return gzip.GzipFile(fileobj=io.BytesIO(data)).read()
+        except OSError:
+            return None
+    return data
+
+
+def update_database(target_dir: Optional[Path] = None, timeout: float = 25.0) -> Optional[Path]:
+    """依次尝试 DB-IP（当月/上月）和 GeoLite2 镜像，成功后原子替换离线库。"""
     dest_dir = target_dir or writable_dir()
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
 
-    now = datetime.now(timezone.utc)
-    months: list[str] = []
-    for offset in range(0, 3):
-        year, month = now.year, now.month - offset
-        while month <= 0:
-            month += 12
-            year -= 1
-        months.append(f"{year}-{month:02d}")
-
-    for month in months:
-        url = DB_URL.format(month=month)
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "NodeHunter/geo"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                compressed = resp.read()
-            raw = gzip.GzipFile(fileobj=io.BytesIO(compressed)).read()
-            if len(raw) < 1024 * 1024:
-                continue
-            tmp = dest_dir / (DB_FILENAME + ".tmp")
-            tmp.write_bytes(raw)
-            try:
-                import maxminddb
-                with tmp.open("rb") as handle:
-                    maxminddb.open_database(handle).close()
-            except Exception:
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
-                continue
-            tmp.replace(dest_dir / DB_FILENAME)
-            return dest_dir / DB_FILENAME
-        except Exception:
+    tmp = dest_dir / (DB_FILENAME + ".tmp")
+    for url in _db_sources():
+        raw = _fetch_database(url, timeout)
+        if not raw:
             continue
+        try:
+            tmp.write_bytes(raw)
+            import maxminddb
+            with tmp.open("rb") as handle:
+                maxminddb.open_database(handle).close()
+        except Exception:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            continue
+        tmp.replace(dest_dir / DB_FILENAME)
+        return dest_dir / DB_FILENAME
     return None
 
 
