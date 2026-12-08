@@ -59,7 +59,7 @@ DEFAULT_SOURCE_URLS = [
     "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
     "https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash",
     "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
-    "https://sunmiao4458.github.io/free-proxy-airport/clash.yaml",
+    "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
 ]
 
 
@@ -75,9 +75,12 @@ class SourceSpec:
     region: str = ""
 
 
-# 在原 10 个源的基础上，追加新加坡专源和新加坡节点较多的公开源。
+# 在原 10 个源的基础上，追加新加坡/日本专源和节点较多的公开源。
 DEFAULT_SOURCES: tuple["SourceSpec", ...] = tuple(SourceSpec(url) for url in DEFAULT_SOURCE_URLS) + (
     SourceSpec("https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-SG.yaml", "SG"),
+    SourceSpec("https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-JP.yaml", "JP"),
+    SourceSpec("https://cdn.jsdelivr.net/gh/OgdenThomas/freesub@main/output/by-country/clash-SG.yaml"),
+    SourceSpec("https://cdn.jsdelivr.net/gh/OgdenThomas/freesub@main/output/by-country/clash-JP.yaml"),
     SourceSpec("https://leidahub.top/clash.yaml"),
     SourceSpec("https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/nodev2ray.yaml"),
     SourceSpec("https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/clashmeta.yaml"),

@@ -29,11 +29,17 @@
     "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
     "https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash",
     "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
-    "https://sunmiao4458.github.io/free-proxy-airport/clash.yaml",
+    "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
     {
       "url": "https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-SG.yaml",
       "region": "SG"
     },
+    {
+      "url": "https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-JP.yaml",
+      "region": "JP"
+    },
+    "https://cdn.jsdelivr.net/gh/OgdenThomas/freesub@main/output/by-country/clash-SG.yaml",
+    "https://cdn.jsdelivr.net/gh/OgdenThomas/freesub@main/output/by-country/clash-JP.yaml",
     "https://leidahub.top/clash.yaml",
     "https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/nodev2ray.yaml",
     "https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/clashmeta.yaml"
