@@ -60,6 +60,14 @@ DEFAULT_SOURCE_URLS = [
     "https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash",
     "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
     "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
+    # 2026-12-14 维护新增：实测可抓取、VLESS/SS 占比高的公开聚合源
+    "https://raw.githubusercontent.com/VPN-Subcription-Links/ClashX-V2Ray-TopFreeProxy/main/combine/clash.config.yaml",
+    "https://raw.githubusercontent.com/cbusifabcap/daily_free_vpn/main/sub/ClashMeta.yml",
+    "https://raw.githubusercontent.com/freenodess/freenodess/main/nodes/clash.yaml",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/clash.yaml",
+    "https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.yaml",
+    "https://raw.githubusercontent.com/lanzm/MetaFetch/master/list.meta.yml",
+    "https://raw.githubusercontent.com/v2raydog-node/free-nodes/main/clash.yaml",
 ]
 
 
@@ -75,15 +83,34 @@ class SourceSpec:
     region: str = ""
 
 
-# 在原 10 个源的基础上，追加新加坡/日本专源和节点较多的公开源。
-DEFAULT_SOURCES: tuple["SourceSpec", ...] = tuple(SourceSpec(url) for url in DEFAULT_SOURCE_URLS) + (
-    SourceSpec("https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-SG.yaml", "SG"),
-    SourceSpec("https://cdn.jsdelivr.net/gh/Au1rxx/free-vpn-subscriptions@main/output/by-country/clash-JP.yaml", "JP"),
-    SourceSpec("https://cdn.jsdelivr.net/gh/OgdenThomas/freesub@main/output/by-country/clash-SG.yaml"),
-    SourceSpec("https://cdn.jsdelivr.net/gh/OgdenThomas/freesub@main/output/by-country/clash-JP.yaml"),
-    SourceSpec("https://leidahub.top/clash.yaml"),
-    SourceSpec("https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/nodev2ray.yaml"),
-    SourceSpec("https://cdn.jsdelivr.net/gh/Barabama/FreeNodes@main/nodes/clashmeta.yaml"),
+# 按国家切分的专源：整份订阅只含该国节点，region 直接标注，不靠节点名猜。
+COUNTRY_SOURCES: tuple[SourceSpec, ...] = (
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-SG.yaml", "SG"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-JP.yaml", "JP"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-US.yaml", "US"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-NL.yaml", "NL"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-DE.yaml", "DE"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-FR.yaml", "FR"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-ES.yaml", "ES"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-IN.yaml", "IN"),
+    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-AU.yaml", "AU"),
+    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-SG.yaml", "SG"),
+    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-JP.yaml", "JP"),
+    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-US.yaml", "US"),
+    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-DE.yaml", "DE"),
+    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-CA.yaml", "CA"),
+)
+
+
+# 内置兜底源：聚合源 + 节点雷达 + Barabama + 国家专源。
+DEFAULT_SOURCES: tuple["SourceSpec", ...] = (
+    tuple(SourceSpec(url) for url in DEFAULT_SOURCE_URLS)
+    + (
+        SourceSpec("https://leidahub.top/clash.yaml"),
+        SourceSpec("https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodev2ray.yaml"),
+        SourceSpec("https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.yaml"),
+    )
+    + COUNTRY_SOURCES
 )
 
 # 兼容只读引用的旧名称。
@@ -101,6 +128,9 @@ TLS_DEFAULT_TYPES = {"trojan", "hysteria2", "tuic", "anytls"}
 # 明文/无加密协议：可以连通，但链路没有加密保护（裸奔），单独归类并排到订阅末尾。
 INSECURE_TYPES = {"http", "socks5", "socks4", "socks"}
 INSECURE_SS_CIPHERS = {"", "none"}
+# 协议白名单：所有筛选规则里最先执行的一条，只放行名单内的协议。
+# 空元组表示不限制协议；配置里写 "all" / "*" 也视为不限制。
+DEFAULT_PROTOCOL_WHITELIST = ("vless", "ss")
 # 导出排序时置顶的地区（严格按此先后顺序成组排列），其余地区再按分数顺序跟上。
 PRIORITY_REGIONS = ("SG", "CA", "IT", "DE", "JP", "KR")
 DEFAULT_SG_MIN = 10
@@ -281,6 +311,38 @@ def load_geo_settings(path: Optional[Path] = None) -> tuple[bool, bool, int]:
         bool(data.get("geo_online", True)),
         max(7, min(365, days)),
     )
+
+
+def parse_protocol_whitelist(value: Any) -> tuple[str, ...]:
+    """解析配置里的 protocol_whitelist。
+
+    None -> 用内置默认白名单；"all"/"*" 或空列表 -> 不限制协议。
+    """
+    if value is None:
+        return DEFAULT_PROTOCOL_WHITELIST
+    if isinstance(value, str):
+        items = [part.strip().lower() for part in re.split(r"[,/\s]+", value) if part.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        items = [str(part).strip().lower() for part in value if str(part).strip()]
+    else:
+        return DEFAULT_PROTOCOL_WHITELIST
+    if not items or any(item in {"all", "*", "any"} for item in items):
+        return ()
+    picked = [item for item in items if item in SUPPORTED_TYPES]
+    return tuple(dict.fromkeys(picked))
+
+
+def load_protocol_whitelist(path: Optional[Path] = None) -> tuple[str, ...]:
+    """读取 config.json 的 protocol_whitelist；缺省时用内置默认值（vless + ss）。"""
+    target = path or config_file_path()
+    try:
+        with target.open("r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return DEFAULT_PROTOCOL_WHITELIST
+    if not isinstance(data, dict) or "protocol_whitelist" not in data:
+        return DEFAULT_PROTOCOL_WHITELIST
+    return parse_protocol_whitelist(data.get("protocol_whitelist"))
 
 
 def now_text() -> str:
@@ -950,6 +1012,8 @@ class RunConfig:
     priority_regions: tuple[str, ...] = PRIORITY_REGIONS
     sg_min: int = DEFAULT_SG_MIN
     drop_insecure: bool = True
+    # 协议白名单（最先执行的筛选）
+    protocol_whitelist: tuple[str, ...] = DEFAULT_PROTOCOL_WHITELIST
     stream_test: bool = False
     stream_top_n: int = 60
     stream_workers: int = 4
@@ -958,6 +1022,13 @@ class RunConfig:
     geo_label: bool = True
     geo_online: bool = True
     geo_db_days: int = 30
+
+
+def is_protocol_allowed(node: dict, whitelist: tuple[str, ...]) -> bool:
+    """协议白名单判定：白名单为空表示不限制。"""
+    if not whitelist:
+        return True
+    return str(node.get("type") or "").strip().lower() in whitelist
 
 
 def is_insecure_node(node: dict) -> bool:
@@ -2161,7 +2232,10 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
     records: list[NodeRecord] = []
     seen: set[tuple] = set()
     invalid = unsupported = wrong_region = duplicate = insecure = 0
+    protocol_skipped = 0
     type_counts: dict[str, int] = {}
+    dropped_types: dict[str, int] = {}
+    whitelist = tuple(config.protocol_whitelist or ())
     total = len(raw_nodes)
     for index, raw in enumerate(raw_nodes, start=1):
         source_region = ""
@@ -2176,6 +2250,11 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
         node_type = str(node.get("type"))
         if node_type not in SUPPORTED_TYPES:
             unsupported += 1
+            continue
+        # 第一条规则：协议白名单（只留 vless / ss 等）。
+        if not is_protocol_allowed(node, whitelist):
+            protocol_skipped += 1
+            dropped_types[node_type] = dropped_types.get(node_type, 0) + 1
             continue
         if config.drop_insecure and is_insecure_node(node):
             insecure += 1
@@ -2209,12 +2288,17 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
         "type": "log",
         "text": (
             f"预筛完成：原始 {total} → 合规 {len(records)}；"
-            f"无效 {invalid}，不支持 {unsupported}，地区不符 {wrong_region}，"
-            f"重复 {duplicate}，明文协议剔除 {insecure}"
+            f"无效 {invalid}，不支持 {unsupported}，协议白名单剔除 {protocol_skipped}，"
+            f"地区不符 {wrong_region}，重复 {duplicate}，明文协议剔除 {insecure}"
         ),
     })
+    if dropped_types:
+        drop_text = "，".join("%s %d" % (k.upper(), v) for k, v in sorted(dropped_types.items(), key=lambda kv: -kv[1]))
+        emit({"type": "log", "text": "协议白名单剔除分布：" + drop_text})
     if type_counts:
-        emit({"type": "log", "text": "协议分布：" + "，".join(f"{k.upper()} {v}" for k, v in sorted(type_counts.items()))})
+        allowed_text = "/".join(w.upper() for w in whitelist) or "不限"
+        keep_text = "，".join("%s %d" % (k.upper(), v) for k, v in sorted(type_counts.items(), key=lambda kv: -kv[1]))
+        emit({"type": "log", "text": "协议白名单 %s，通过分布：%s" % (allowed_text, keep_text)})
     return records
 
 
@@ -2344,6 +2428,7 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
         emit({"type": "log", "text": (
             f"开始任务 · 延迟上限 {config.latency_limit_ms}ms · "
             f"{QUALITY_PRESETS[config.quality_mode]['label']} · 数据源 {len(sources)} 个 · "
+            f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'} · "
             f"地理校正 {'开' if config.geo_label else '关'}"
         )})
         raw_nodes = fetch_sources(emit, cancel_event, sources)
@@ -3028,6 +3113,7 @@ class NodeHunterApp:
             stream_test=bool(self.stream_test_var.get()),
             stream_top_n=self._safe_int_var(self.stream_top_var, 60, 10, 150),
             sources=load_source_specs(),
+            protocol_whitelist=load_protocol_whitelist(),
             geo_label=geo_label,
             geo_online=geo_online,
             geo_db_days=geo_days,
@@ -3043,7 +3129,8 @@ class NodeHunterApp:
         self._append_log("=" * 52)
         self._append_log(
             f"新任务：延迟<={config.latency_limit_ms}ms，{QUALITY_PRESETS[quality_key]['label']}，"
-            f"最多保留 {config.max_nodes if config.max_nodes else '不限'} 个，地区 {len(selected_regions)} 个。")
+            f"最多保留 {config.max_nodes if config.max_nodes else '不限'} 个，地区 {len(selected_regions)} 个，"
+            f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'}。")
         self.worker = threading.Thread(target=run_pipeline, args=(config, self.events.put, self.cancel_event),
                                        name="NodeHunterWorker", daemon=True)
         self.worker.start()

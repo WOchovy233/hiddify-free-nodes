@@ -60,6 +60,10 @@ def main() -> int:
         priority_regions = app.PRIORITY_REGIONS
 
     sources = app.parse_source_specs(raw.get("sources")) or app.DEFAULT_SOURCES
+    protocol_whitelist = (
+        app.parse_protocol_whitelist(raw.get("protocol_whitelist"))
+        if "protocol_whitelist" in raw else app.DEFAULT_PROTOCOL_WHITELIST
+    )
 
     cfg = app.RunConfig(
         latency_limit_ms=max(100, int(raw.get("latency_limit_ms", 800))),
@@ -73,6 +77,7 @@ def main() -> int:
         priority_regions=priority_regions,
         sg_min=max(0, int(raw.get("sg_min", app.DEFAULT_SG_MIN))),
         drop_insecure=bool(raw.get("drop_insecure", True)),
+        protocol_whitelist=protocol_whitelist,
         sources=sources,
         geo_label=bool(raw.get("geo_label", True)),
         geo_online=bool(raw.get("geo_online", True)),
@@ -111,9 +116,11 @@ def main() -> int:
     started = time.time()
     print(f"节点捕食者 Pro 无界面运行 · {time.strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
     insecure_note = "已剔除(HTTP/SOCKS)" if cfg.drop_insecure else "保留"
+    protocol_note = "/".join(h.upper() for h in cfg.protocol_whitelist) or "不限"
     print(f"配置：延迟<={cfg.latency_limit_ms}ms，{app.QUALITY_PRESETS[cfg.quality_mode]['label']}，"
           f"最多{cfg.max_nodes}个，地区{len(selected_regions)}个，数据源{len(sources)}个，"
-          f"优先地区{'/'.join(cfg.priority_regions) or '无'}，明文协议{insecure_note}", flush=True)
+          f"优先地区{'/'.join(cfg.priority_regions) or '无'}，协议白名单{protocol_note}，"
+          f"明文协议{insecure_note}", flush=True)
     app.run_pipeline(cfg, emit, cancel)
     print(f"耗时 {time.time() - started:.1f}s", flush=True)
     return exit_code["value"]
