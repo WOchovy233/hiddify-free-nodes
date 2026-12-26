@@ -3,7 +3,7 @@
   "quality_mode": "strict",
   "jitter_limit_ms": 180,
   "max_workers": 120,
-  "max_nodes": 600,
+  "max_nodes": 1200,
   "priority_regions": [
     "SG",
     "CA",

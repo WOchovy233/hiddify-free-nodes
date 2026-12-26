@@ -1001,6 +1001,22 @@ class RunConfig:
     geo_db_days: int = 30
 
 
+def _cn_survival_tier(node: dict) -> int:
+    # 国内可达性经验分层（越小越好）：
+    # 0 = 直连 IP 的 reality / shadowsocks（国内存活率最高）
+    # 1 = 直连 IP 的其它 TLS 节点（ws/tls 等）
+    # 2 = Cloudflare 等 CDN / anycast 前置（国内多为 403/404/530 或被墙）
+    server = str(node.get("server") or "")
+    try:
+        if geoip.is_cdn(server):
+            return 2
+    except Exception:
+        pass
+    if str(node.get("type") or "").lower() == "ss" or node.get("reality-opts"):
+        return 0
+    return 1
+
+
 def _endpoint_key(node: dict) -> tuple:
     try:
         port = int(node.get("port") or 0)
@@ -1113,15 +1129,25 @@ def arrange_records(
         preferred.sort(key=_record_sort_key)
     preferred_ids = {id(record) for record in preferred}
 
+    remaining = [r for r in pool if id(r) not in preferred_ids]
     head: list[NodeRecord] = []
-    for code in priority:
-        group = [r for r in pool if r.region == code and id(r) not in preferred_ids]
-        group.sort(key=_record_sort_key)
-        head.extend(group)
-    head_ids = {id(record) for record in head}
-    rest = [r for r in pool if id(r) not in head_ids and id(r) not in preferred_ids]
-    rest.sort(key=_record_sort_key)
-    ordered = stream_head + preferred + head + rest
+    tier_counts = {0: 0, 1: 0, 2: 0}
+    for tier in (0, 1, 2):
+        tier_nodes = [r for r in remaining if _cn_survival_tier(r.node) == tier]
+        tier_counts[tier] = len(tier_nodes)
+        used: set[int] = set()
+        for code in priority:
+            group = [r for r in tier_nodes if r.region == code]
+            group.sort(key=_record_sort_key)
+            head.extend(group)
+            used.update(id(r) for r in group)
+        rest_tier = [r for r in tier_nodes if id(r) not in used]
+        rest_tier.sort(key=_record_sort_key)
+        head.extend(rest_tier)
+    ordered = stream_head + preferred + head
+    if log:
+        log("国内可达性分层：直连 reality/SS %d 个，直连 TLS %d 个，CDN 前置 %d 个"
+            % (tier_counts[0], tier_counts[1], tier_counts[2]))
     if log and preferred:
         log("本机真连验证过的节点命中 %d 个，已置顶。" % len(preferred))
 
@@ -2471,7 +2497,22 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
         if not records:
             raise RuntimeError("预筛后没有剩余节点，请检查地区选择或保留无法识别地区的选项。")
 
+        summary: dict[str, Any] = {
+            "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "app_version": APP_VERSION,
+            "sources": len(sources),
+            "raw_nodes": len(raw_nodes),
+            "compliant": len(records),
+            "quick_pass": 0,
+            "real_verify": {"enabled": bool(config.real_verify), "engine": "", "targets": 0,
+                            "passed": 0, "skipped": True},
+            "strict_pass": 0,
+            "exported": 0,
+            "max_nodes": config.max_nodes,
+            "cn_verified_hits": 0,
+        }
         quick = run_quick_probe(records, config, emit, cancel_event, 26.0, 56.0)
+        summary["quick_pass"] = len(quick)
         emit({"type": "log", "text": f"快速测速通过：{len(quick)} 个（延迟 ≤ {config.latency_limit_ms}ms）"})
         if cancel_event.is_set():
             emit({"type": "cancelled"})
@@ -2482,6 +2523,8 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
         if config.real_verify:
             try:
                 emit({"type": "progress", "value": 58.0, "status": f"真连验证 {len(quick)} 个节点"})
+                summary["real_verify"]["engine"] = real_check.core_info()[0] or "none"
+                summary["real_verify"]["targets"] = len(quick)
                 passed_nodes, rc_stats = real_check.verify_nodes(
                     [record.node for record in quick],
                     lambda node, tag: to_singbox_outbound(node, tag),
@@ -2490,6 +2533,8 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
                     timeout=config.real_verify_timeout,
                     cancel_event=cancel_event,
                 )
+                summary["real_verify"]["skipped"] = bool(rc_stats.get("skipped"))
+                summary["real_verify"]["passed"] = len(passed_nodes) if passed_nodes else 0
                 if rc_stats.get("skipped"):
                     emit({"type": "log", "text": "真连验证已跳过：未找到可用内核（sing-box / HiddifyCore）。"})
                 elif passed_nodes:
@@ -2500,9 +2545,10 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
                         "真连验证通过 %d/%d 个（%.0f%%），只保留真的能通气的节点。"
                         % (len(quick), before, 100.0 * len(quick) / max(1, before))
                     )})
-                    snapshot = real_check.write_snapshot(passed_nodes, verified_snapshot_path())
-                    if snapshot:
-                        emit({"type": "log", "text": "已写入本机验证快照 cn_verified.json（%d 个端点）。" % len(passed_nodes)})
+                    if not os.environ.get("GITHUB_ACTIONS"):
+                        snapshot = real_check.write_snapshot(passed_nodes, verified_snapshot_path())
+                        if snapshot:
+                            emit({"type": "log", "text": "已写入本机验证快照 cn_verified.json（%d 个端点）。" % len(passed_nodes)})
                 else:
                     emit({"type": "log", "text": "真连验证 0 个通过，保留未验证列表（可能是本机网络异常）。"})
             except Exception as exc:
@@ -2560,12 +2606,37 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
             except Exception as exc:
                 log_line("流媒体测速异常，已跳过：%s" % str(exc)[:120])
 
+        summary["strict_pass"] = len(verified)
         verified = arrange_records(verified, config, log_line)
         apply_geo_correction(verified, config, log_line)
 
         emit({"type": "progress", "value": 95.0, "status": "正在生成 Hiddify 订阅文件"})
         result = save_outputs(verified, config, lambda text: emit({"type": "log", "text": text}))
         elapsed = time.perf_counter() - started
+
+        protocols: dict[str, int] = {}
+        regions: dict[str, int] = {}
+        preferred_keys = set(config.preferred_endpoints or ())
+        hits = 0
+        for record in verified:
+            ptype = str(record.node.get("type") or "?")
+            protocols[ptype] = protocols.get(ptype, 0) + 1
+            rcode = record.region or "?"
+            regions[rcode] = regions.get(rcode, 0) + 1
+            if _endpoint_key(record.node) in preferred_keys:
+                hits += 1
+        summary["exported"] = len(verified)
+        summary["protocols"] = protocols
+        summary["regions"] = regions
+        summary["cn_verified_hits"] = hits
+        summary["elapsed_sec"] = round(elapsed, 1)
+        try:
+            summary_path = Path(config.output_dir) / "run_summary.json"
+            summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            emit({"type": "log", "text": "已写入运行摘要：" + summary_path.name})
+        except OSError as exc:
+            emit({"type": "log", "text": "运行摘要写入失败：" + str(exc)[:80]})
+
         emit({
             "type": "done",
             "count": result["count"],
