@@ -1,0 +1,41 @@
+{
+  "generated_at": "2026-12-26T22:11:01+00:00",
+  "app_version": "3.0",
+  "sources": 8,
+  "raw_nodes": 20265,
+  "compliant": 4749,
+  "quick_pass": 3837,
+  "real_verify": {
+    "enabled": true,
+    "engine": "sing-box",
+    "targets": 3837,
+    "passed": 3020,
+    "skipped": false
+  },
+  "strict_pass": 3054,
+  "exported": 1200,
+  "max_nodes": 1200,
+  "cn_verified_hits": 15,
+  "protocols": {
+    "vless": 454,
+    "ss": 746
+  },
+  "regions": {
+    "US": 674,
+    "PL": 3,
+    "DE": 252,
+    "CH": 1,
+    "FR": 1,
+    "BR": 2,
+    "FI": 1,
+    "SE": 1,
+    "KZ": 1,
+    "TR": 1,
+    "SG": 59,
+    "CA": 64,
+    "IT": 61,
+    "JP": 60,
+    "KR": 19
+  },
+  "elapsed_sec": 221.5
+}
