@@ -2,8 +2,8 @@ name: Update free nodes
 
 on:
   schedule:
-    # 每 12 小时自动运行一次（UTC 00:00 / 12:00）
-    - cron: "0 */12 * * *"
+    # 每 2 小时自动运行一次，固定在整点后 30 分（UTC 00:30/02:30/... = 北京 08:30/10:30/...）
+    - cron: "30 */2 * * *"
   workflow_dispatch:
   push:
     branches: [main, master]
@@ -45,6 +45,19 @@ jobs:
         continue-on-error: true
         run: python -c "import geoip; print('geoip:', geoip.update_database() or 'unavailable')"
 
+      - name: Prepare verify core (sing-box)
+        continue-on-error: true
+        run: |
+          set -e
+          VER=$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest | grep -m1 '"tag_name"' | sed -E 's/.*"v([^"]+)".*/\1/')
+          echo "sing-box version: $VER"
+          curl -fsSL -o /tmp/sb.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v${VER}/sing-box-${VER}-linux-amd64.tar.gz"
+          tar -xzf /tmp/sb.tar.gz -C /tmp
+          mkdir -p vendor/sing-box
+          cp "/tmp/sing-box-${VER}-linux-amd64/sing-box" vendor/sing-box/sing-box
+          chmod +x vendor/sing-box/sing-box
+          ./vendor/sing-box/sing-box version | head -2
+
       - name: Fetch, test and export nodes
         run: python runner.py --config config.json
 
@@ -68,6 +81,12 @@ jobs:
           git commit -m "update $(date -u +'%Y-%m-%d %H:%M UTC')"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" output
 
+      - name: Purge jsDelivr cache
+        if: always()
+        continue-on-error: true
+        run: |
+          curl -fsSL "https://purge.jsdelivr.net/gh/${REPO}@output/clean_nodes_singbox.json" || true
+
       - name: Prune old runs
         if: always()
         continue-on-error: true
@@ -75,7 +94,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           CURRENT_RUN: ${{ github.run_id }}
-          KEEP: "10"
+          KEEP: "30"
         run: |
           gh api "repos/$REPO/actions/workflows/update-nodes.yml/runs?per_page=100" \
             --jq ".workflow_runs[] | select(.id != ($CURRENT_RUN|tonumber)) | .id" \

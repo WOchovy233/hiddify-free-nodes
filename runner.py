@@ -64,6 +64,11 @@ def main() -> int:
         app.parse_protocol_whitelist(raw.get("protocol_whitelist"))
         if "protocol_whitelist" in raw else app.DEFAULT_PROTOCOL_WHITELIST
     )
+    real_verify = bool(raw.get("real_verify", True))
+    real_verify_workers = max(1, min(32, int(raw.get("real_verify_workers", 10))))
+    real_verify_timeout = max(2.0, min(15.0, float(raw.get("real_verify_timeout", 5.0))))
+    verified_max_age = max(1, min(720, int(raw.get("cn_verified_max_age_hours", 72))))
+    preferred_endpoints = app.load_preferred_endpoints(verified_max_age)
 
     cfg = app.RunConfig(
         latency_limit_ms=max(100, int(raw.get("latency_limit_ms", 800))),
@@ -78,6 +83,10 @@ def main() -> int:
         sg_min=max(0, int(raw.get("sg_min", app.DEFAULT_SG_MIN))),
         drop_insecure=bool(raw.get("drop_insecure", True)),
         protocol_whitelist=protocol_whitelist,
+        real_verify=real_verify,
+        real_verify_workers=real_verify_workers,
+        real_verify_timeout=real_verify_timeout,
+        preferred_endpoints=preferred_endpoints,
         sources=sources,
         geo_label=bool(raw.get("geo_label", True)),
         geo_online=bool(raw.get("geo_online", True)),
@@ -120,7 +129,8 @@ def main() -> int:
     print(f"配置：延迟<={cfg.latency_limit_ms}ms，{app.QUALITY_PRESETS[cfg.quality_mode]['label']}，"
           f"最多{cfg.max_nodes}个，地区{len(selected_regions)}个，数据源{len(sources)}个，"
           f"优先地区{'/'.join(cfg.priority_regions) or '无'}，协议白名单{protocol_note}，"
-          f"明文协议{insecure_note}", flush=True)
+          f"真连验证{'开' if cfg.real_verify else '关'}，"
+          f"本机验证快照命中{len(cfg.preferred_endpoints)}个，明文协议{insecure_note}", flush=True)
     app.run_pipeline(cfg, emit, cancel)
     print(f"耗时 {time.time() - started:.1f}s", flush=True)
     return exit_code["value"]

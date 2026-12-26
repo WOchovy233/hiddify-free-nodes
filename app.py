@@ -40,6 +40,7 @@ import dns.resolver
 from ruamel.yaml import YAML
 
 import geoip
+import real_check
 
 APP_NAME = "节点掠食者"
 APP_VERSION = "3.0"
@@ -49,25 +50,16 @@ OUTPUT_SINGBOX = "clean_nodes_singbox.json"
 OUTPUT_PLAIN = "clean_nodes_plain.txt"
 
 # 内置订阅源：config.json 里没有 sources 时作为兜底。
+# 2026-12-26 维护：按"真连验证"实测结果清洗，只保留确有产出的源。
 DEFAULT_SOURCE_URLS = [
-    "https://ghproxy.net/https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml",
-    "https://raw.githubusercontent.com/anaer/Sub/main/clash.yaml",
-    "https://raw.githubusercontent.com/zhangkaiitugithub/passcro/main/speednodes.yaml",
-    "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
-    "https://cdn.jsdelivr.net/gh/free18/v2ray@main/c.yaml",
-    "https://raw.githubusercontent.com/mahdibland/ShadowsocksAggregator/master/Eternity.yml",
-    "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
-    "https://raw.githubusercontent.com/ripaojiedian/freenode/main/clash",
-    "https://raw.githubusercontent.com/awesome-vpn/awesome-vpn/master/clash.yaml",
-    "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
-    # 2026-12-14 维护新增：实测可抓取、VLESS/SS 占比高的公开聚合源
-    "https://raw.githubusercontent.com/VPN-Subcription-Links/ClashX-V2Ray-TopFreeProxy/main/combine/clash.config.yaml",
-    "https://raw.githubusercontent.com/cbusifabcap/daily_free_vpn/main/sub/ClashMeta.yml",
-    "https://raw.githubusercontent.com/freenodess/freenodess/main/nodes/clash.yaml",
     "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/clash.yaml",
-    "https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.yaml",
-    "https://raw.githubusercontent.com/lanzm/MetaFetch/master/list.meta.yml",
-    "https://raw.githubusercontent.com/v2raydog-node/free-nodes/main/clash.yaml",
+    "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodev2ray.yaml",
+    "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.yaml",
+    "https://raw.githubusercontent.com/VPN-Subcription-Links/ClashX-V2Ray-TopFreeProxy/main/combine/clash.config.yaml",
+    "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
+    "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
+    "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
+    "https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml",
 ]
 
 
@@ -83,34 +75,13 @@ class SourceSpec:
     region: str = ""
 
 
-# 按国家切分的专源：整份订阅只含该国节点，region 直接标注，不靠节点名猜。
-COUNTRY_SOURCES: tuple[SourceSpec, ...] = (
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-SG.yaml", "SG"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-JP.yaml", "JP"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-US.yaml", "US"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-NL.yaml", "NL"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-DE.yaml", "DE"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-FR.yaml", "FR"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-ES.yaml", "ES"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-IN.yaml", "IN"),
-    SourceSpec("https://raw.githubusercontent.com/Au1rxx/free-vpn-subscriptions/main/output/by-country/clash-AU.yaml", "AU"),
-    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-SG.yaml", "SG"),
-    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-JP.yaml", "JP"),
-    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-US.yaml", "US"),
-    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-DE.yaml", "DE"),
-    SourceSpec("https://raw.githubusercontent.com/OgdenThomas/freesub/main/output/by-country/clash-CA.yaml", "CA"),
-)
+# 按国家切分的专源（整份订阅只含该国节点，region 直接标注）。
+# 2026-12-26：Au1rxx / OgdenThomas 的国家源要么 404、要么白名单下几乎无产出，暂时清空。
+COUNTRY_SOURCES: tuple[SourceSpec, ...] = ()
 
-
-# 内置兜底源：聚合源 + 节点雷达 + Barabama + 国家专源。
+# 内置兜底源。
 DEFAULT_SOURCES: tuple["SourceSpec", ...] = (
-    tuple(SourceSpec(url) for url in DEFAULT_SOURCE_URLS)
-    + (
-        SourceSpec("https://leidahub.top/clash.yaml"),
-        SourceSpec("https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodev2ray.yaml"),
-        SourceSpec("https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.yaml"),
-    )
-    + COUNTRY_SOURCES
+    tuple(SourceSpec(url) for url in DEFAULT_SOURCE_URLS) + COUNTRY_SOURCES
 )
 
 # 兼容只读引用的旧名称。
@@ -1017,11 +988,45 @@ class RunConfig:
     stream_test: bool = False
     stream_top_n: int = 60
     stream_workers: int = 4
+    # 真连验证：对候选节点跑单次 generate_204，只保留真的能通的
+    real_verify: bool = False
+    real_verify_workers: int = 10
+    real_verify_timeout: float = 5.0
+    # 本机真连验证过的端点（cn_verified.json），优先保留
+    preferred_endpoints: frozenset = frozenset()
     sources: tuple[SourceSpec, ...] = ()
     # 地理校正：拿节点入口 IP 查归属国，只修名称标签，不影响本轮的排序/保底。
     geo_label: bool = True
     geo_online: bool = True
     geo_db_days: int = 30
+
+
+def _endpoint_key(node: dict) -> tuple:
+    try:
+        port = int(node.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    return (str(node.get("server") or "").strip(), port)
+
+
+def verified_snapshot_path() -> Path:
+    return app_dir() / "cn_verified.json"
+
+
+def load_preferred_endpoints(max_age_hours: int = 72) -> frozenset:
+    """读取本机真连验证快照 cn_verified.json，返回仍在有效期内的 (server, port) 集合。"""
+    candidates = [verified_snapshot_path()]
+    try:
+        candidates.append(Path.cwd() / "cn_verified.json")
+    except OSError:
+        pass
+    for path in candidates:
+        try:
+            if path.is_file():
+                return real_check.load_snapshot(path, max_age_hours)
+        except Exception:
+            continue
+    return frozenset()
 
 
 def is_protocol_allowed(node: dict, whitelist: tuple[str, ...]) -> bool:
@@ -1099,15 +1104,26 @@ def arrange_records(
     stream_head = [r for r in records if getattr(r, "stream_grade", "") in ("A", "B")]
     stream_head.sort(key=_record_sort_key)
     pool = [r for r in records if getattr(r, "stream_grade", "") not in ("A", "B")]
+
+    # 本机真连验证过、且仍在有效期内的端点，整组置顶
+    preferred_keys = set(config.preferred_endpoints or ())
+    preferred: list[NodeRecord] = []
+    if preferred_keys:
+        preferred = [r for r in pool if _endpoint_key(r.node) in preferred_keys]
+        preferred.sort(key=_record_sort_key)
+    preferred_ids = {id(record) for record in preferred}
+
     head: list[NodeRecord] = []
     for code in priority:
-        group = [r for r in pool if r.region == code]
+        group = [r for r in pool if r.region == code and id(r) not in preferred_ids]
         group.sort(key=_record_sort_key)
         head.extend(group)
     head_ids = {id(record) for record in head}
-    rest = [r for r in pool if id(r) not in head_ids]
+    rest = [r for r in pool if id(r) not in head_ids and id(r) not in preferred_ids]
     rest.sort(key=_record_sort_key)
-    ordered = stream_head + head + rest
+    ordered = stream_head + preferred + head + rest
+    if log and preferred:
+        log("本机真连验证过的节点命中 %d 个，已置顶。" % len(preferred))
 
     if config.max_nodes and config.max_nodes > 0 and len(ordered) > config.max_nodes:
         dropped = len(ordered) - config.max_nodes
@@ -2149,8 +2165,8 @@ def source_mirrors(url: str) -> list[str]:
         raw_parts = urllib.parse.urlparse(raw_url).path.lstrip("/").split("/", 3)
         if len(raw_parts) == 4:
             owner, repo, branch, file_part = raw_parts
+            mirrors.append(f"https://ghproxy.net/{raw_url}")
             mirrors.append(f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{file_part}")
-        mirrors.append(f"https://ghproxy.net/{raw_url}")
 
     unique: list[str] = []
     for item in mirrors:
@@ -2164,17 +2180,20 @@ def fetch_sources(
     cancel_event: threading.Event,
     sources: Optional[Iterable[SourceSpec]] = None,
 ) -> list[dict]:
+    """并发抓取所有订阅源（最多 6 个线程），任一源失败不影响其它源。"""
     specs = tuple(sources) if sources else load_source_specs()
     total = len(specs)
-    all_nodes: list[dict] = []
-    session = requests.Session()
-    session.headers.update({
+    if not total:
+        return []
+    headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NodeHunterPro/2.0",
         "Accept": "text/yaml,text/plain,*/*",
-    })
-    for index, spec in enumerate(specs, start=1):
-        if cancel_event.is_set():
-            break
+    }
+    all_nodes: list[dict] = []
+    lock = threading.Lock()
+    done = {"n": 0}
+
+    def fetch_one(index: int, spec: SourceSpec) -> list[dict]:
         url = spec.url if isinstance(spec, SourceSpec) else str(spec)
         hint = spec.region if isinstance(spec, SourceSpec) else ""
         candidates = source_mirrors(url) or [url]
@@ -2183,11 +2202,12 @@ def fetch_sources(
         if len(attempts) == 1:
             attempts.append(url)
         emit({"type": "log", "text": f"抓取源 {index}/{total}：{urllib.parse.urlparse(url).netloc}"})
-        parsed_count: Optional[int] = None
+        session = requests.Session()
+        session.headers.update(headers)
         last_error = ""
         for attempt, candidate in enumerate(attempts, start=1):
             if cancel_event.is_set():
-                break
+                return []
             try:
                 response = session.get(candidate, timeout=(5, 10))
                 if response.status_code != 200:
@@ -2204,27 +2224,34 @@ def fetch_sources(
                     if hint:
                         for item in valid:
                             item["_source_region"] = hint
-                    all_nodes.extend(valid)
-                    parsed_count = len(valid)
-                    break
+                    emit({"type": "log", "text": f"  ↳ 源 {index} 获取 {len(valid)} 个节点"})
+                    return valid
                 last_error = "未发现 proxies 列表"
             except Exception as exc:
                 last_error = clean_text(exc, 100)
             if attempt < len(attempts):
                 next_host = urllib.parse.urlparse(attempts[attempt]).netloc
                 if next_host == urllib.parse.urlparse(candidate).netloc:
-                    emit({"type": "log", "text": "  ↳ 重试同一地址"})
+                    emit({"type": "log", "text": f"  ↳ 源 {index} 重试同一地址"})
                 else:
-                    emit({"type": "log", "text": f"  ↳ 主地址失败，换用镜像：{next_host}"})
-        if parsed_count is None:
-            emit({"type": "log", "text": f"  ↳ 抓取失败：{last_error or '请求失败'}"})
-        else:
-            emit({"type": "log", "text": f"  ↳ 获取 {parsed_count} 个节点"})
-        emit({
-            "type": "progress",
-            "value": 18.0 * index / total,
-            "status": f"抓取源 {index}/{total} · 已获取 {len(all_nodes)} 个节点",
-        })
+                    emit({"type": "log", "text": f"  ↳ 源 {index} 主地址失败，换用镜像：{next_host}"})
+        emit({"type": "log", "text": f"  ↳ 源 {index} 抓取失败：{last_error or '请求失败'}"})
+        return []
+
+    workers = max(1, min(6, total))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(fetch_one, index, spec) for index, spec in enumerate(specs, start=1)]
+        for future in concurrent.futures.as_completed(futures):
+            nodes = future.result() or []
+            with lock:
+                all_nodes.extend(nodes)
+                done["n"] += 1
+                current = done["n"]
+            emit({
+                "type": "progress",
+                "value": 18.0 * current / total,
+                "status": f"抓取源 {current}/{total} · 已获取 {len(all_nodes)} 个节点",
+            })
     return all_nodes
 
 
@@ -2429,6 +2456,7 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
             f"开始任务 · 延迟上限 {config.latency_limit_ms}ms · "
             f"{QUALITY_PRESETS[config.quality_mode]['label']} · 数据源 {len(sources)} 个 · "
             f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'} · "
+            f"真连验证 {'开' if config.real_verify else '关'} · "
             f"地理校正 {'开' if config.geo_label else '关'}"
         )})
         raw_nodes = fetch_sources(emit, cancel_event, sources)
@@ -2450,6 +2478,40 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
             return
         if not quick:
             raise RuntimeError("没有节点通过延迟测速，请放宽延迟档位或稍后重试。")
+
+        if config.real_verify:
+            try:
+                emit({"type": "progress", "value": 58.0, "status": f"真连验证 {len(quick)} 个节点"})
+                passed_nodes, rc_stats = real_check.verify_nodes(
+                    [record.node for record in quick],
+                    lambda node, tag: to_singbox_outbound(node, tag),
+                    log=lambda text: emit({"type": "log", "text": text}),
+                    workers=config.real_verify_workers,
+                    timeout=config.real_verify_timeout,
+                    cancel_event=cancel_event,
+                )
+                if rc_stats.get("skipped"):
+                    emit({"type": "log", "text": "真连验证已跳过：未找到可用内核（sing-box / HiddifyCore）。"})
+                elif passed_nodes:
+                    passed_keys = {_endpoint_key(node) for node in passed_nodes}
+                    before = len(quick)
+                    quick = [record for record in quick if _endpoint_key(record.node) in passed_keys]
+                    emit({"type": "log", "text": (
+                        "真连验证通过 %d/%d 个（%.0f%%），只保留真的能通气的节点。"
+                        % (len(quick), before, 100.0 * len(quick) / max(1, before))
+                    )})
+                    snapshot = real_check.write_snapshot(passed_nodes, verified_snapshot_path())
+                    if snapshot:
+                        emit({"type": "log", "text": "已写入本机验证快照 cn_verified.json（%d 个端点）。" % len(passed_nodes)})
+                else:
+                    emit({"type": "log", "text": "真连验证 0 个通过，保留未验证列表（可能是本机网络异常）。"})
+            except Exception as exc:
+                emit({"type": "log", "text": "真连验证异常，已跳过：%s" % str(exc)[:120]})
+        if cancel_event.is_set():
+            emit({"type": "cancelled"})
+            return
+        if not quick:
+            raise RuntimeError("真连验证后没有可用节点，请稍后重试。")
 
         preset = QUALITY_PRESETS[config.quality_mode]
         static_udp = [r for r in quick if r.static_only]
@@ -2831,6 +2893,9 @@ class NodeHunterApp:
         self.threads_var = tk.IntVar(value=80)
         self._spin_row(perf_body, "最多保留", self.max_nodes_var, 0, 500, 10, "个（0=不限）")
         self._spin_row(perf_body, "并发线程", self.threads_var, 10, 300, 10, "个")
+        self.real_verify_var = tk.BooleanVar(value=True)
+        self._make_check(perf_body, "真连验证（单次 204，只留真能通的节点）",
+                         self.real_verify_var).pack(anchor="w", pady=(8, 0))
         self.stream_test_var = tk.BooleanVar(value=False)
         self._make_check(perf_body, "流媒体测速（真连，耗时约 5-9 分钟）",
                          self.stream_test_var).pack(anchor="w", pady=(8, 0))
@@ -3112,6 +3177,8 @@ class NodeHunterApp:
             output_dir=self.output_dir,
             stream_test=bool(self.stream_test_var.get()),
             stream_top_n=self._safe_int_var(self.stream_top_var, 60, 10, 150),
+            real_verify=bool(self.real_verify_var.get()),
+            preferred_endpoints=load_preferred_endpoints(),
             sources=load_source_specs(),
             protocol_whitelist=load_protocol_whitelist(),
             geo_label=geo_label,
@@ -3130,7 +3197,8 @@ class NodeHunterApp:
         self._append_log(
             f"新任务：延迟<={config.latency_limit_ms}ms，{QUALITY_PRESETS[quality_key]['label']}，"
             f"最多保留 {config.max_nodes if config.max_nodes else '不限'} 个，地区 {len(selected_regions)} 个，"
-            f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'}。")
+            f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'}，"
+            f"真连验证 {'开' if config.real_verify else '关'}。")
         self.worker = threading.Thread(target=run_pipeline, args=(config, self.events.put, self.cancel_event),
                                        name="NodeHunterWorker", daemon=True)
         self.worker.start()
