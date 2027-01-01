@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """真连验证：起一个临时内核，让流量真正穿过节点访问一次 generate_204。
 
 - 优先用 sing-box（与 Hiddify 内核同源，导出的 outbound JSON 可直接复用）；
@@ -265,7 +265,7 @@ def write_snapshot(nodes: list[dict], path: Path, limit: int = 400) -> Optional[
         return None
 
 
-def load_snapshot(path: Path, max_age_hours: int = 72) -> frozenset:
+def load_snapshot(path: Path, max_age_hours: int = 24) -> frozenset:
     """读取 cn_verified.json，返回仍然有效的 (server, port) 集合。"""
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))

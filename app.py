@@ -50,16 +50,17 @@ OUTPUT_SINGBOX = "clean_nodes_singbox.json"
 OUTPUT_PLAIN = "clean_nodes_plain.txt"
 
 # 内置订阅源：config.json 里没有 sources 时作为兜底。
-# 2026-12-26 维护：按"真连验证"实测结果清洗，只保留确有产出的源。
+# 2027-01-01 日常维护：按本机 TCP + sing-box 真连实测清洗源列表，
+# 移除已无可用产出的 chengaopan / peasoft，新增 nilvox / fuyujie57 两个实测可用源。
 DEFAULT_SOURCE_URLS = [
     "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/clash.yaml",
     "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/nodev2ray.yaml",
     "https://raw.githubusercontent.com/Barabama/FreeNodes/main/nodes/clashmeta.yaml",
     "https://raw.githubusercontent.com/VPN-Subcription-Links/ClashX-V2Ray-TopFreeProxy/main/combine/clash.config.yaml",
-    "https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml",
     "https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
-    "https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml",
     "https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml",
+    "https://raw.githubusercontent.com/nilvox/node-subscription/main/dist/clash.yaml",
+    "https://raw.githubusercontent.com/fuyujie57/freesub/main/output/verified.yaml",
 ]
 
 
@@ -282,6 +283,23 @@ def load_geo_settings(path: Optional[Path] = None) -> tuple[bool, bool, int]:
         bool(data.get("geo_online", True)),
         max(7, min(365, days)),
     )
+
+
+def load_cn_verified_max_age_hours(path: Optional[Path] = None) -> int:
+    """读取 config.json 里本机验证快照的有效期（小时），默认 24 小时。"""
+    target = path or config_file_path()
+    try:
+        with target.open("r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return 24
+    if not isinstance(data, dict):
+        return 24
+    try:
+        hours = int(data.get("cn_verified_max_age_hours", 24))
+    except (TypeError, ValueError):
+        hours = 24
+    return max(1, min(720, hours))
 
 
 def parse_protocol_whitelist(value: Any) -> tuple[str, ...]:
@@ -1029,8 +1047,10 @@ def verified_snapshot_path() -> Path:
     return app_dir() / "cn_verified.json"
 
 
-def load_preferred_endpoints(max_age_hours: int = 72) -> frozenset:
+def load_preferred_endpoints(max_age_hours: Optional[int] = None) -> frozenset:
     """读取本机真连验证快照 cn_verified.json，返回仍在有效期内的 (server, port) 集合。"""
+    if max_age_hours is None:
+        max_age_hours = load_cn_verified_max_age_hours()
     candidates = [verified_snapshot_path()]
     try:
         candidates.append(Path.cwd() / "cn_verified.json")
@@ -2962,7 +2982,7 @@ class NodeHunterApp:
         perf_card.grid(row=0, column=2, sticky="nsew", padx=(6, 0), pady=(0, 10))
         self.max_nodes_var = tk.IntVar(value=100)
         self.threads_var = tk.IntVar(value=80)
-        self._spin_row(perf_body, "最多保留", self.max_nodes_var, 0, 500, 10, "个（0=不限）")
+        self._spin_row(perf_body, "最多保留", self.max_nodes_var, 0, 1200, 10, "个（0=不限）")
         self._spin_row(perf_body, "并发线程", self.threads_var, 10, 300, 10, "个")
         self.real_verify_var = tk.BooleanVar(value=True)
         self._make_check(perf_body, "真连验证（单次 204，只留真能通的节点）",
@@ -3242,7 +3262,7 @@ class NodeHunterApp:
             quality_mode=quality_key,
             jitter_limit_ms=jitter,
             max_workers=self._safe_int_var(self.threads_var, 80, 10, 300),
-            max_nodes=self._safe_int_var(self.max_nodes_var, 100, 0, 500),
+            max_nodes=self._safe_int_var(self.max_nodes_var, 100, 0, 1200),
             selected_regions=selected_regions,
             keep_unknown_region=bool(self.keep_unknown_var.get()),
             output_dir=self.output_dir,
