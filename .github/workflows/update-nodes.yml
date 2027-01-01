@@ -2,8 +2,9 @@ name: Update free nodes
 
 on:
   schedule:
-    # 每 2 小时自动运行一次，固定在整点后 30 分（UTC 00:30/02:30/... = 北京 08:30/10:30/...）
-    - cron: "30 */2 * * *"
+    # 每天从北京时间早上 08:00 开始，每隔 7 小时运行一次，每天三次：
+    # UTC 00:00/07:00/14:00 = 北京 08:00/15:00/22:00（次日重新从 08:00 开始，不跨天累加）
+    - cron: "0 0,7,14 * * *"
   workflow_dispatch:
   push:
     branches: [main, master]
@@ -111,11 +112,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          CURRENT_RUN: ${{ github.run_id }}
-          KEEP: "30"
+          KEEP: "10"
         run: |
-          gh api "repos/$REPO/actions/workflows/update-nodes.yml/runs?per_page=100" \
-            --jq ".workflow_runs[] | select(.id != ($CURRENT_RUN|tonumber)) | .id" \
+          # 按创建时间从新到旧，保留含本次运行在内的最近 KEEP 条；自动翻页，防止积压超过 100 条时漏删。
+          gh api --paginate "repos/$REPO/actions/workflows/update-nodes.yml/runs?per_page=100" \
+            --jq '.workflow_runs[].id' \
             | tail -n +$((KEEP + 1)) > /tmp/prune.txt || true
           count=0
           while read -r id; do
@@ -124,4 +125,4 @@ jobs:
               count=$((count + 1))
             fi
           done < /tmp/prune.txt
-          echo "已删除历史运行记录 $count 条，保留最近 $KEEP 条。"
+          echo "已删除历史运行记录 $count 条，保留最近 $KEEP 条（含本次运行）。"
