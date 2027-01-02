@@ -1,0 +1,67 @@
+{
+  "generated_at": "2027-01-02T14:08:59+00:00",
+  "app_version": "3.0",
+  "sources": 8,
+  "raw_nodes": 15676,
+  "compliant": 3361,
+  "quick_pass": 2558,
+  "real_verify": {
+    "enabled": true,
+    "engine": "sing-box",
+    "targets": 2558,
+    "passed": 1579,
+    "skipped": false
+  },
+  "strict_pass": 1645,
+  "exported": 1200,
+  "max_nodes": 1200,
+  "cn_verified_hits": 42,
+  "entry_filter": {
+    "enabled": true,
+    "before": 1645,
+    "checked": 1645,
+    "kept": 1645,
+    "removed_cn": 0,
+    "removed_cn_after_geo": 0,
+    "kept_hmotw": 32,
+    "unknown": 0,
+    "sources": {
+      "dbip": 1495,
+      "ip-api": 1495
+    }
+  },
+  "protocols": {
+    "vless": 1200
+  },
+  "regions": {
+    "US": 547,
+    "GB": 104,
+    "NL": 64,
+    "FR": 150,
+    "DE": 106,
+    "CH": 14,
+    "PL": 5,
+    "NO": 1,
+    "CZ": 3,
+    "RO": 2,
+    "JP": 26,
+    "ZA": 1,
+    "SG": 27,
+    "CA": 29,
+    "IT": 38,
+    "KR": 11,
+    "HK": 2,
+    "MX": 6,
+    "IE": 5,
+    "BE": 35,
+    "ES": 14,
+    "EG": 2,
+    "KZ": 1,
+    "BD": 1,
+    "AE": 1,
+    "IL": 1,
+    "DK": 3,
+    "AT": 1
+  },
+  "elapsed_sec": 231.4
+}
