@@ -12,6 +12,7 @@ on:
       - "app.py"
       - "runner.py"
       - "geoip.py"
+      - "entry_guard.py"
       - "config.json"
       - "requirements.txt"
       - ".github/workflows/update-nodes.yml"

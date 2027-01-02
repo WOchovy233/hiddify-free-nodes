@@ -40,6 +40,7 @@ import dns.resolver
 from ruamel.yaml import YAML
 
 import geoip
+import entry_guard
 import real_check
 
 APP_NAME = "节点掠食者"
@@ -100,9 +101,11 @@ TLS_DEFAULT_TYPES = {"trojan", "hysteria2", "tuic", "anytls"}
 # 明文/无加密协议：可以连通，但链路没有加密保护（裸奔），单独归类并排到订阅末尾。
 INSECURE_TYPES = {"http", "socks5", "socks4", "socks"}
 INSECURE_SS_CIPHERS = {"", "none"}
-# 协议白名单：所有筛选规则里最先执行的一条，只放行名单内的协议。
-# 空元组表示不限制协议；配置里写 "all" / "*" 也视为不限制。
-DEFAULT_PROTOCOL_WHITELIST = ("vless", "ss")
+# 交付协议固定收紧为这三种；SS 连不上，不再允许进入白名单。
+DELIVERY_PROTOCOLS = frozenset({"vless", "trojan", "hysteria2"})
+# 协议白名单：所有筛选规则里最先执行的一条。
+# 空值、"all"、"*" 都只按 DELIVERY_PROTOCOLS 三种解释，不再放开其它协议。
+DEFAULT_PROTOCOL_WHITELIST = ("vless", "trojan", "hysteria2")
 # 导出排序时置顶的地区（严格按此先后顺序成组排列），其余地区再按分数顺序跟上。
 PRIORITY_REGIONS = ("SG", "CA", "IT", "DE", "JP", "KR")
 DEFAULT_SG_MIN = 10
@@ -305,7 +308,8 @@ def load_cn_verified_max_age_hours(path: Optional[Path] = None) -> int:
 def parse_protocol_whitelist(value: Any) -> tuple[str, ...]:
     """解析配置里的 protocol_whitelist。
 
-    None -> 用内置默认白名单；"all"/"*" 或空列表 -> 不限制协议。
+    只允许 vless / trojan / hysteria2；SS 等其它协议即使写进配置也不会生效。
+    None、"all"、"*"、空列表或全为无效项时，回退到默认三种协议。
     """
     if value is None:
         return DEFAULT_PROTOCOL_WHITELIST
@@ -316,13 +320,13 @@ def parse_protocol_whitelist(value: Any) -> tuple[str, ...]:
     else:
         return DEFAULT_PROTOCOL_WHITELIST
     if not items or any(item in {"all", "*", "any"} for item in items):
-        return ()
-    picked = [item for item in items if item in SUPPORTED_TYPES]
-    return tuple(dict.fromkeys(picked))
+        return DEFAULT_PROTOCOL_WHITELIST
+    picked = [item for item in items if item in DELIVERY_PROTOCOLS]
+    return tuple(dict.fromkeys(picked)) or DEFAULT_PROTOCOL_WHITELIST
 
 
 def load_protocol_whitelist(path: Optional[Path] = None) -> tuple[str, ...]:
-    """读取 config.json 的 protocol_whitelist；缺省时用内置默认值（vless + ss）。"""
+    """读取 config.json 的 protocol_whitelist；缺省时用 vless/trojan/hysteria2。"""
     target = path or config_file_path()
     try:
         with target.open("r", encoding="utf-8-sig") as handle:
@@ -1003,6 +1007,8 @@ class RunConfig:
     drop_insecure: bool = True
     # 协议白名单（最先执行的筛选）
     protocol_whitelist: tuple[str, ...] = DEFAULT_PROTOCOL_WHITELIST
+    # 入口国家过滤：在最终地理标签校正之前，剔除入口 IP 位于中国大陆的节点。
+    drop_cn_entry: bool = True
     stream_test: bool = False
     stream_top_n: int = 60
     stream_workers: int = 4
@@ -1021,7 +1027,7 @@ class RunConfig:
 
 def _cn_survival_tier(node: dict) -> int:
     # 国内可达性经验分层（越小越好）：
-    # 0 = 直连 IP 的 reality / shadowsocks（国内存活率最高）
+    # 0 = 直连 IP 的 reality（国内存活率最高）
     # 1 = 直连 IP 的其它 TLS 节点（ws/tls 等）
     # 2 = Cloudflare 等 CDN / anycast 前置（国内多为 403/404/530 或被墙）
     server = str(node.get("server") or "")
@@ -1030,7 +1036,7 @@ def _cn_survival_tier(node: dict) -> int:
             return 2
     except Exception:
         pass
-    if str(node.get("type") or "").lower() == "ss" or node.get("reality-opts"):
+    if node.get("reality-opts"):
         return 0
     return 1
 
@@ -1066,10 +1072,28 @@ def load_preferred_endpoints(max_age_hours: Optional[int] = None) -> frozenset:
 
 
 def is_protocol_allowed(node: dict, whitelist: tuple[str, ...]) -> bool:
-    """协议白名单判定：白名单为空表示不限制。"""
+    """协议白名单判定：只允许 vless / trojan / hysteria2。
+
+    whitelist 为空时按三种交付协议全选处理；SS 等其它协议始终返回 False。
+    """
+    node_type = str(node.get("type") or "").strip().lower()
+    if node_type not in DELIVERY_PROTOCOLS:
+        return False
     if not whitelist:
         return True
-    return str(node.get("type") or "").strip().lower() in whitelist
+    return node_type in {str(item).strip().lower() for item in whitelist if str(item).strip()}
+
+
+def protocol_whitelist_label(whitelist: Iterable[str]) -> str:
+    """用于日志/界面的协议白名单显示；空值按三种交付协议显示。"""
+    picked = [
+        str(item).strip().upper()
+        for item in (whitelist or ())
+        if str(item).strip().lower() in DELIVERY_PROTOCOLS
+    ]
+    if not picked:
+        picked = [item.upper() for item in DEFAULT_PROTOCOL_WHITELIST]
+    return "/".join(dict.fromkeys(picked))
 
 
 def is_insecure_node(node: dict) -> bool:
@@ -1166,7 +1190,7 @@ def arrange_records(
         head.extend(rest_tier)
     ordered = stream_head + preferred + head
     if log:
-        log("国内可达性分层：直连 reality/SS %d 个，直连 TLS %d 个，CDN 前置 %d 个"
+        log("国内可达性分层：直连 reality %d 个，直连 TLS %d 个，CDN 前置 %d 个"
             % (tier_counts[0], tier_counts[1], tier_counts[2]))
     if log and preferred:
         log("本机真连验证过的节点命中 %d 个，已置顶。" % len(preferred))
@@ -2324,7 +2348,7 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
         if node_type not in SUPPORTED_TYPES:
             unsupported += 1
             continue
-        # 第一条规则：协议白名单（只留 vless / ss 等）。
+        # 第一条规则：协议白名单（只留 vless / trojan / hysteria2）。
         if not is_protocol_allowed(node, whitelist):
             protocol_skipped += 1
             dropped_types[node_type] = dropped_types.get(node_type, 0) + 1
@@ -2369,7 +2393,7 @@ def build_records(raw_nodes: list[dict], config: RunConfig, emit: Callable[[dict
         drop_text = "，".join("%s %d" % (k.upper(), v) for k, v in sorted(dropped_types.items(), key=lambda kv: -kv[1]))
         emit({"type": "log", "text": "协议白名单剔除分布：" + drop_text})
     if type_counts:
-        allowed_text = "/".join(w.upper() for w in whitelist) or "不限"
+        allowed_text = protocol_whitelist_label(whitelist)
         keep_text = "，".join("%s %d" % (k.upper(), v) for k, v in sorted(type_counts.items(), key=lambda kv: -kv[1]))
         emit({"type": "log", "text": "协议白名单 %s，通过分布：%s" % (allowed_text, keep_text)})
     return records
@@ -2494,6 +2518,103 @@ def apply_geo_correction(records: list[NodeRecord], config: RunConfig, log: Call
     )
 
 
+def filter_mainland_entry(
+    records: list[NodeRecord],
+    config: RunConfig,
+    log: Callable[[str], None],
+    cancel_event: Optional[threading.Event] = None,
+) -> tuple[list[NodeRecord], dict[str, Any]]:
+    """在最终地理标签校正之前，剔除入口 IP 位于中国大陆的节点。
+
+    入口 IP 优先使用快速探测/TCP 实际连到的地址；港澳台入口明确保留；
+    所有归属来源都查不到时保留并计数，避免接口故障时把整批节点误杀。
+    """
+    stats: dict[str, Any] = {
+        "enabled": bool(config.drop_cn_entry),
+        "before": len(records),
+        "checked": 0,
+        "kept": len(records),
+        "removed_cn": 0,
+        "removed_cn_after_geo": 0,
+        "kept_hmotw": 0,
+        "unknown": 0,
+        "sources": {},
+    }
+    if not config.drop_cn_entry or not records:
+        return list(records), stats
+
+    # 没有记录到 IP 的节点（极少数）补一次解析，确保每个入口都参与检测。
+    for record in records:
+        ip = entry_guard.normalize_ip(record.ip)
+        if ip:
+            record.ip = ip
+            continue
+        server = str(record.node.get("server") or "")
+        port = normalize_port(record.node.get("port"))
+        if not server or not port:
+            continue
+        try:
+            addresses = resolve_addresses(server, port)
+        except Exception:
+            addresses = []
+        if addresses:
+            try:
+                record.ip = entry_guard.normalize_ip(addresses[0][3][0])
+            except (IndexError, TypeError):
+                record.ip = ""
+
+    log(
+        "入口国家检测（先于地理标签校正）：开始检测 %d 个入口 IP，来源 %s。"
+        % (len(records), "DB-IP + 在线网站" if config.geo_online else "DB-IP 离线库")
+    )
+    wanted = sorted({record.ip for record in records if record.ip})
+    inspections = entry_guard.inspect_entry_ips(
+        wanted,
+        allow_online=bool(config.geo_online),
+        cancel_event=cancel_event,
+    )
+
+    source_counts: dict[str, int] = {}
+    for item in inspections.values():
+        for name in item.sources:
+            source_counts[name] = source_counts.get(name, 0) + 1
+    stats["sources"] = source_counts
+
+    kept: list[NodeRecord] = []
+    examples: list[str] = []
+    for record in records:
+        stats["checked"] += 1
+        item = inspections.get(record.ip)
+        if item is None:
+            stats["unknown"] += 1
+            kept.append(record)
+            continue
+        if item.is_mainland:
+            stats["removed_cn"] += 1
+            if len(examples) < 8:
+                examples.append("%s（%s）" % (clean_text(record.node.get("name"), 36), record.ip))
+            continue
+        kept.append(record)
+        if item.is_hmotw:
+            stats["kept_hmotw"] += 1
+        elif item.verdict == "unknown":
+            stats["unknown"] += 1
+
+    stats["kept"] = len(kept)
+    source_text = "，".join("%s %d" % (name, count) for name, count in sorted(source_counts.items())) or "无"
+    log(
+        "入口国家检测结果：检测 %d 个，剔除大陆入口 %d 个，保留 %d 个"
+        "（其中港澳台入口 %d 个，无法定位 %d 个但保留）；来源命中：%s。"
+        % (
+            stats["checked"], stats["removed_cn"], stats["kept"],
+            stats["kept_hmotw"], stats["unknown"], source_text,
+        )
+    )
+    if examples:
+        log("  ↳ 大陆入口剔除示例：" + "；".join(examples))
+    return kept, stats
+
+
 def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: threading.Event) -> None:
     started = time.perf_counter()
     try:
@@ -2501,8 +2622,9 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
         emit({"type": "log", "text": (
             f"开始任务 · 延迟上限 {config.latency_limit_ms}ms · "
             f"{QUALITY_PRESETS[config.quality_mode]['label']} · 数据源 {len(sources)} 个 · "
-            f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'} · "
+            f"协议白名单 {protocol_whitelist_label(config.protocol_whitelist)} · "
             f"真连验证 {'开' if config.real_verify else '关'} · "
+            f"入口国别过滤 {'开' if config.drop_cn_entry else '关'} · "
             f"地理校正 {'开' if config.geo_label else '关'}"
         )})
         raw_nodes = fetch_sources(emit, cancel_event, sources)
@@ -2626,9 +2748,28 @@ def run_pipeline(config: RunConfig, emit: Callable[[dict], None], cancel_event: 
             except Exception as exc:
                 log_line("流媒体测速异常，已跳过：%s" % str(exc)[:120])
 
+        verified, entry_stats = filter_mainland_entry(verified, config, log_line, cancel_event)
+        summary["entry_filter"] = entry_stats
+        if cancel_event.is_set():
+            emit({"type": "cancelled"})
+            return
+        if not verified:
+            raise RuntimeError("入口国家检测后没有剩余节点（入口均位于中国大陆或无法保留）。")
+
         summary["strict_pass"] = len(verified)
         verified = arrange_records(verified, config, log_line)
         apply_geo_correction(verified, config, log_line)
+        if config.drop_cn_entry and config.geo_label:
+            # 兜底：入口检测时因接口临时失败而无法定位的节点，若最终地理标签确认 CN，
+            # 也不能留在导出结果里。
+            late_cn = [record for record in verified if record.geo_region == "CN"]
+            if late_cn:
+                verified = [record for record in verified if record.geo_region != "CN"]
+                entry_stats["removed_cn_after_geo"] = len(late_cn)
+                entry_stats["kept"] = len(verified)
+                log_line("地理标签复核：发现入口归属 CN 的漏网节点 %d 个，已补充剔除。" % len(late_cn))
+                if not verified:
+                    raise RuntimeError("入口国家检测后没有剩余节点（大陆入口已全部剔除）。")
 
         emit({"type": "progress", "value": 95.0, "status": "正在生成 Hiddify 订阅文件"})
         result = save_outputs(verified, config, lambda text: emit({"type": "log", "text": text}))
@@ -2984,6 +3125,9 @@ class NodeHunterApp:
         self.threads_var = tk.IntVar(value=80)
         self._spin_row(perf_body, "最多保留", self.max_nodes_var, 0, 1200, 10, "个（0=不限）")
         self._spin_row(perf_body, "并发线程", self.threads_var, 10, 300, 10, "个")
+        self.drop_cn_entry_var = tk.BooleanVar(value=True)
+        self._make_check(perf_body, "剔除中国大陆入口（港澳台保留）",
+                         self.drop_cn_entry_var).pack(anchor="w", pady=(8, 0))
         self.real_verify_var = tk.BooleanVar(value=True)
         self._make_check(perf_body, "真连验证（单次 204，只留真能通的节点）",
                          self.real_verify_var).pack(anchor="w", pady=(8, 0))
@@ -3008,8 +3152,8 @@ class NodeHunterApp:
         info.grid(row=2, column=0, sticky="ew", pady=(0, 2))
         tk.Label(
             info,
-            text=("质检流水线：协议字段规范化 -> 地区识别/筛选 -> 快速 TCP 存活 -> "
-                  "多轮 TCP 复测 + TLS 握手校验 + 抖动过滤 -> 优先地区置顶 / 明文协议垫底"),
+            text=("质检流水线：协议白名单（VLESS/Trojan/Hysteria2）-> 地区筛选 -> 快速存活 -> "
+                  "稳定性复测 -> 入口国家检测（剔除大陆入口）-> 排序 -> 地理标签校正/导出"),
             bg=COLORS["card2"], fg=COLORS["muted"], font=(self.font_family, 9),
             anchor="w", justify="left", padx=14, pady=10,
         ).pack(fill="x")
@@ -3151,7 +3295,7 @@ class NodeHunterApp:
             font=("Consolas" if self.font_family != "TkDefaultFont" else "Courier New", 9),
             padx=12, pady=9, wrap="word", state="disabled")
         self.log_text.grid(row=0, column=0, sticky="ew")
-        self._append_log("工具就绪。TCP 节点多轮质检；Hysteria2/TUIC/WireGuard 等 UDP 协议做静态校验。")
+        self._append_log("工具就绪。仅保留 VLESS/Trojan/Hysteria2；Hysteria2 经 DNS 静态校验后再做真连 204。")
 
     def show_page(self, page_name: str) -> None:
         self.current_page = page_name
@@ -3272,6 +3416,7 @@ class NodeHunterApp:
             preferred_endpoints=load_preferred_endpoints(),
             sources=load_source_specs(),
             protocol_whitelist=load_protocol_whitelist(),
+            drop_cn_entry=bool(self.drop_cn_entry_var.get()),
             geo_label=geo_label,
             geo_online=geo_online,
             geo_db_days=geo_days,
@@ -3288,7 +3433,8 @@ class NodeHunterApp:
         self._append_log(
             f"新任务：延迟<={config.latency_limit_ms}ms，{QUALITY_PRESETS[quality_key]['label']}，"
             f"最多保留 {config.max_nodes if config.max_nodes else '不限'} 个，地区 {len(selected_regions)} 个，"
-            f"协议白名单 {'/'.join(w.upper() for w in config.protocol_whitelist) or '不限'}，"
+            f"协议白名单 {protocol_whitelist_label(config.protocol_whitelist)}，"
+            f"入口国别过滤 {'开' if config.drop_cn_entry else '关'}，"
             f"真连验证 {'开' if config.real_verify else '关'}。")
         self.worker = threading.Thread(target=run_pipeline, args=(config, self.events.put, self.cancel_event),
                                        name="NodeHunterWorker", daemon=True)

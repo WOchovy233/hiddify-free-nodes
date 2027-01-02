@@ -193,6 +193,16 @@ def lookup(ip: str) -> str:
     return code
 
 
+def remember_lookup(ip: str, code: str) -> None:
+    """把在线接口刚得到的国家码写入进程内缓存，避免后续地理校正重复请求。"""
+    text = str(ip or "").strip()
+    value = str(code or "").strip().upper()
+    if not text or len(value) != 2 or not value.isalpha():
+        return
+    with _lock:
+        _cache[text] = value
+
+
 def cdn_kind(ip: str) -> str:
     """判断 IP 属于哪类 CDN：Cloudflare 返回 CF，其它 CDN/anycast 返回 CDN，否则空串。"""
     try:

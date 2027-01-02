@@ -21,8 +21,10 @@
   "stream_top_n": 60,
   "protocol_whitelist": [
     "vless",
-    "ss"
+    "trojan",
+    "hysteria2"
   ],
+  "drop_cn_entry": true,
   "real_verify": true,
   "real_verify_workers": 10,
   "real_verify_timeout": 6.0,
@@ -38,6 +40,9 @@
     "https://raw.githubusercontent.com/fuyujie57/freesub/main/output/verified.yaml"
   ],
   "regions": [
+    "HK",
+    "TW",
+    "MO",
     "JP",
     "SG",
     "KR",
@@ -88,11 +93,7 @@
     "KH",
     "LK"
   ],
-  "exclude_regions": [
-    "HK",
-    "TW",
-    "MO"
-  ],
+  "exclude_regions": [],
   "keep_unknown_region": false,
   "output_dir": "output"
 }

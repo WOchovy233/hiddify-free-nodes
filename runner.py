@@ -64,6 +64,7 @@ def main() -> int:
         app.parse_protocol_whitelist(raw.get("protocol_whitelist"))
         if "protocol_whitelist" in raw else app.DEFAULT_PROTOCOL_WHITELIST
     )
+    drop_cn_entry = bool(raw.get("drop_cn_entry", True))
     real_verify = bool(raw.get("real_verify", True))
     real_verify_workers = max(1, min(32, int(raw.get("real_verify_workers", 10))))
     real_verify_timeout = max(2.0, min(15.0, float(raw.get("real_verify_timeout", 5.0))))
@@ -83,6 +84,7 @@ def main() -> int:
         sg_min=max(0, int(raw.get("sg_min", app.DEFAULT_SG_MIN))),
         drop_insecure=bool(raw.get("drop_insecure", True)),
         protocol_whitelist=protocol_whitelist,
+        drop_cn_entry=drop_cn_entry,
         real_verify=real_verify,
         real_verify_workers=real_verify_workers,
         real_verify_timeout=real_verify_timeout,
@@ -125,10 +127,11 @@ def main() -> int:
     started = time.time()
     print(f"节点捕食者 Pro 无界面运行 · {time.strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
     insecure_note = "已剔除(HTTP/SOCKS)" if cfg.drop_insecure else "保留"
-    protocol_note = "/".join(h.upper() for h in cfg.protocol_whitelist) or "不限"
+    protocol_note = app.protocol_whitelist_label(cfg.protocol_whitelist)
     print(f"配置：延迟<={cfg.latency_limit_ms}ms，{app.QUALITY_PRESETS[cfg.quality_mode]['label']}，"
           f"最多{cfg.max_nodes}个，地区{len(selected_regions)}个，数据源{len(sources)}个，"
           f"优先地区{'/'.join(cfg.priority_regions) or '无'}，协议白名单{protocol_note}，"
+          f"入口国别过滤{'开' if cfg.drop_cn_entry else '关'}，"
           f"真连验证{'开' if cfg.real_verify else '关'}，"
           f"本机验证快照命中{len(cfg.preferred_endpoints)}个，明文协议{insecure_note}", flush=True)
     app.run_pipeline(cfg, emit, cancel)
